@@ -14,7 +14,7 @@ import yaml
 
 from src.agents.base import BaseAgent
 from src.agents.motion import sync_render_plan_data
-from src.utils.editor_validator import (
+from src.utils.approval_gate import (
     compute_validator_fingerprint,
     extract_script_validation_fingerprint,
 )

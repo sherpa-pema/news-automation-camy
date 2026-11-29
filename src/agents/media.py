@@ -153,7 +153,7 @@ class MediaAgent(BaseAgent):
             curr_hash = hashlib.sha256(script_path.read_bytes()).hexdigest()
             if app_data.get("script_sha256") != curr_hash:
                 raise ValueError("script changed after approval, re-run validate and approve")
-            from src.utils.editor_validator import compute_validator_fingerprint, extract_script_validation_fingerprint
+            from src.utils.approval_gate import compute_validator_fingerprint, extract_script_validation_fingerprint
             curr_fp = extract_script_validation_fingerprint(compute_validator_fingerprint())
             app_fp = extract_script_validation_fingerprint(app_data.get("validator_fingerprint"))
             if app_fp and app_fp != curr_fp:
@@ -557,7 +557,7 @@ class MediaAgent(BaseAgent):
             curr_hash = hashlib.sha256(script_path.read_bytes()).hexdigest()
             if app_data.get("script_sha256") != curr_hash:
                 raise ValueError("script changed after approval, re-run validate and approve")
-            from src.utils.editor_validator import compute_validator_fingerprint, extract_script_validation_fingerprint
+            from src.utils.approval_gate import compute_validator_fingerprint, extract_script_validation_fingerprint
             curr_fp = extract_script_validation_fingerprint(compute_validator_fingerprint())
             app_fp = extract_script_validation_fingerprint(app_data.get("validator_fingerprint"))
             if app_fp and app_fp != curr_fp:
@@ -792,7 +792,7 @@ class MediaAgent(BaseAgent):
             curr_hash = hashlib.sha256(script_path.read_bytes()).hexdigest()
             if app_data.get("script_sha256") != curr_hash:
                 raise ValueError("script changed after approval, re-run validate and approve")
-            from src.utils.editor_validator import compute_validator_fingerprint, extract_script_validation_fingerprint
+            from src.utils.approval_gate import compute_validator_fingerprint, extract_script_validation_fingerprint
             curr_fp = extract_script_validation_fingerprint(compute_validator_fingerprint())
             app_fp = extract_script_validation_fingerprint(app_data.get("validator_fingerprint"))
             if app_fp and app_fp != curr_fp:

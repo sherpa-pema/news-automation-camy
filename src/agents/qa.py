@@ -14,7 +14,7 @@ import yaml
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 from src.agents.base import BaseAgent
-from src.utils.editor_validator import (
+from src.utils.approval_gate import (
     compute_validator_fingerprint,
     extract_script_validation_fingerprint,
 )

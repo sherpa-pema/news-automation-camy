@@ -1085,7 +1085,8 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
 
         uploads_dir = run_dir / "media" / "uploads"
         uploads_dir.mkdir(parents=True, exist_ok=True)
-        dest_filename = f"{safe_shot_id}_{re.sub(r'[^\w\-.]', '_', orig_filename)}"
+        clean_orig = re.sub(r"[^\w\-.]", "_", orig_filename)
+        dest_filename = f"{safe_shot_id}_{clean_orig}"
         dest_path = uploads_dir / dest_filename
         temp_dest = uploads_dir / f"{dest_filename}.upload_tmp.{uuid.uuid4().hex}"
 

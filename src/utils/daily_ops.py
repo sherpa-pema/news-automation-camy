@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import requests
 import yaml
 
-from src.utils.editor_validator import (
+from src.utils.approval_gate import (
     compute_validator_fingerprint,
     extract_script_validation_fingerprint,
 )
