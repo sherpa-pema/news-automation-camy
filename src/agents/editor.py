@@ -761,6 +761,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--provider", default=None, help="Optional LLM provider (gemini, anthropic, openai, ollama)")
     parser.add_argument("--categories", default=None, help="Optional comma-separated categories (e.g. sports, headlines)")
     parser.add_argument("--auto-approve", action="store_true", help="Automatically approve validated draft if validation passes cleanly")
+    parser.add_argument("--fresh", action="store_true", help="Discard existing draft and regenerate from scratch instead of resuming surgical repairs")
     return parser.parse_args()
 
 
@@ -781,7 +782,12 @@ def main() -> int:
     elif args.action == "write":
         from src.utils.llm_writer import generate_and_validate_draft
 
-        res = generate_and_validate_draft(run_dir, provider=args.provider, categories=args.categories)
+        res = generate_and_validate_draft(
+            run_dir,
+            provider=args.provider,
+            categories=args.categories,
+            fresh=args.fresh,
+        )
         if res.get("ok") and args.auto_approve:
             manifest = load_manifest(manifest_path) if manifest_path.exists() else {"stages": {}}
             agent.approve(manifest)

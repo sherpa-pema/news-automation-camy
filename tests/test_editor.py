@@ -2470,6 +2470,290 @@ def test_south_asian_comma_number_extraction():
     assert 2500000.0 in nums
 
 
+def test_is_word_budget_global_error_estimated_duration():
+    """Verify estimated duration errors are treated as surgical budget errors."""
+    from src.utils.llm_writer import _is_word_budget_global_error, _assess_surgical_repair
+
+    err_msg = "Total estimated duration 191.2s outside allowed range [115.0s, 185.0s]"
+    assert _is_word_budget_global_error(err_msg) is True
+
+    draft = _make_7_scene_draft()
+    for i in range(1, 6):
+        draft["scenes"][i]["source_urls"] = [f"https://example.com/{i}"]
+        draft["scenes"][i]["evidence"] = [{"sentence_index": 0, "source_url": f"https://example.com/{i}"}]
+    rep = {
+        "is_valid": False,
+        "structured_errors": [{"scene_index": None, "scene_id": None, "message": err_msg}],
+        "metrics": {"total_words": 300, "total_est_duration_sec": 191.2},
+    }
+    shortlist = [{"cluster_id": f"c_{i}", "urls": [f"https://example.com/{i}"], "articles": [{"url": f"https://example.com/{i}"}]} for i in range(1, 6)]
+    budget = {"min_total_words": 250, "max_total_words": 380, "duration_range_sec": [120, 180]}
+
+    can_surgical, failing_indices, structured_errors, msgs = _assess_surgical_repair(
+        draft, rep, shortlist=shortlist, budget=budget, intro_info=None
+    )
+    assert can_surgical is True
+    assert len(failing_indices) == 3
+    assert any("tighten this scene" in e["message"] for e in structured_errors if e.get("scene_index") is not None)
+
+
+def test_apply_deterministic_pre_patches_category_sorting_and_keywords():
+    """Verify pre-patches stable-sort categories, slice keywords >5, and sync evidence."""
+    from src.utils.llm_writer import _apply_deterministic_pre_patches
+
+    draft = {
+        "scenes": [
+            {"id": "intro", "type": "intro", "headline": "Intro Headline.", "narration": "Intro text."},
+            {
+                "id": "scene_99",
+                "type": "story",
+                "category": "sports",
+                "headline": "Sports headline",
+                "narration": "Sports narration here.",
+                "source_urls": ["https://news.com/sport"],
+                "visual_keywords": ["one", "two", "three", "four", "five", "six", "seven"],
+            },
+            {
+                "id": "scene_88",
+                "type": "story",
+                "category": "national_politics",
+                "headline": "Politics headline",
+                "narration": "Politics narration here.",
+                "source_urls": ["https://news.com/pol"],
+                "visual_keywords": ["pol1", "pol2"],
+            },
+            {"id": "outro", "type": "outro", "headline": "Outro headline", "narration": "Outro text."},
+        ]
+    }
+    rep = {"structured_errors": []}
+    shortlist = [
+        {"cluster_id": "c_pol", "urls": ["https://news.com/pol"], "articles": [{"url": "https://news.com/pol"}]},
+        {"cluster_id": "c_sport", "urls": ["https://news.com/sport"], "articles": [{"url": "https://news.com/sport"}]},
+    ]
+
+    patched = _apply_deterministic_pre_patches(draft, rep, shortlist=shortlist)
+    assert patched is True
+
+    scenes = draft["scenes"]
+    assert scenes[0]["id"] == "intro"
+    assert scenes[0]["headline"] == "Intro Headline"  # period stripped
+
+    # Politics must be before sports
+    assert scenes[1]["id"] == "scene_01"
+    assert scenes[1]["category"] == "national_politics"
+
+    assert scenes[2]["id"] == "scene_02"
+    assert scenes[2]["category"] == "sports"
+    assert len(scenes[2]["visual_keywords"]) == 5  # sliced from 7 to 5
+    assert scenes[2]["evidence"] == [{"sentence_index": 0, "source_url": "https://news.com/sport"}]
+
+    assert scenes[3]["id"] == "outro"
+
+
+def test_generate_and_validate_draft_resumes_in_surgical_mode(tmp_path, monkeypatch):
+    """Verify generate_and_validate_draft resumes in surgical mode on retry and honors fresh=True."""
+    import src.utils.llm_writer as llm_writer_mod
+
+    run_dir = tmp_path / "run"
+    script_dir = run_dir / "script"
+    script_dir.mkdir(parents=True)
+
+    shortlist = [
+        {"cluster_id": f"c_{i}", "urls": [f"https://example.com/s{i}"], "articles": [{"url": f"https://example.com/s{i}", "full_text": "Story text"}]}
+        for i in range(1, 6)
+    ]
+    (script_dir / "shortlist.json").write_text(json.dumps(shortlist), encoding="utf-8")
+    (script_dir / "budget.json").write_text(json.dumps(compute_word_budget(2.15)), encoding="utf-8")
+    (script_dir / "editor_brief.md").write_text("# Brief\nWrite bulletin.", encoding="utf-8")
+
+    # Prior draft with 1 failing scene (scene 2 has blocked acronym 'Nea')
+    prior_draft = _make_7_scene_draft(run_date="2026-11-18")
+    for i in range(1, 6):
+        u = f"https://example.com/s{i}"
+        prior_draft["scenes"][i]["source_urls"] = [u]
+        prior_draft["scenes"][i]["evidence"] = [
+            {"sentence_index": 0, "source_url": u},
+            {"sentence_index": 1, "source_url": u},
+        ]
+        prior_draft["scenes"][i]["narration"] = (
+            "Officials in Pokhara inaugurated a new community water supply facility this afternoon after careful municipal planning and steady engineering work. "
+            "Municipal engineers confirmed that local households across multiple rural wards now receive clean drinking water daily from upgraded local treatment stations."
+        )
+    prior_draft["scenes"][2]["narration"] = (
+        "Officials at Nea inaugurated a new community water supply facility this afternoon after careful municipal planning and steady engineering work. "
+        "Municipal engineers confirmed that local households across multiple rural wards now receive clean drinking water daily from upgraded local treatment stations."
+    )
+    (script_dir / "draft_script.json").write_text(json.dumps(prior_draft), encoding="utf-8")
+
+    prior_report = {
+        "is_valid": False,
+        "errors": ["Scene scene_02 has blocked acronym 'Nea'"],
+        "structured_errors": [
+            {"scene_index": 2, "scene_id": "scene_02", "message": "Scene scene_02 has blocked acronym 'Nea'"}
+        ],
+        "metrics": {"total_words": 280, "total_est_duration_sec": 130.0},
+    }
+    (script_dir / "validation_report.json").write_text(json.dumps(prior_report), encoding="utf-8")
+
+    repaired_scene_2 = dict(prior_draft["scenes"][2])
+    repaired_scene_2["narration"] = (
+        "The Nepal Electricity Authority supported a new community water supply facility this afternoon after careful municipal planning and steady engineering work. "
+        "Municipal engineers confirmed that local households across multiple rural wards now receive clean drinking water daily from upgraded local treatment stations."
+    )
+
+    calls = []
+
+    def fake_call_llm(provider, model, messages, timeout=180):
+        calls.append(messages[-1]["content"])
+        if "SURGICAL" in messages[-1]["content"]:
+            return json.dumps({"scenes": [repaired_scene_2]})
+        return json.dumps({
+            "draft_script": prior_draft,
+            "selection": {"selected_clusters": [{"cluster_id": "c_1", "reason": "top"}], "skipped_clusters": []},
+        })
+
+    monkeypatch.setattr(llm_writer_mod, "detect_configured_provider", lambda preferred=None: ("gemini", "fake-model"))
+    monkeypatch.setattr(llm_writer_mod, "_call_llm", fake_call_llm)
+
+    # 1. Resume from existing draft (fresh=False) -> First round is surgical!
+    res = llm_writer_mod.generate_and_validate_draft(run_dir, fresh=False, max_rounds=3)
+    assert res["ok"] is True
+    assert res["surgical_rounds"] >= 1
+    assert any("SURGICAL" in prompt for prompt in calls)
+    # And it started in surgical mode, so call count was 1
+    assert len(calls) == 1
+
+    # 2. When fresh=True -> starts from scratch with full draft
+    calls.clear()
+    (script_dir / "draft_script.json").write_text(json.dumps(prior_draft), encoding="utf-8")
+    (script_dir / "validation_report.json").write_text(json.dumps(prior_report), encoding="utf-8")
+
+    res_fresh = llm_writer_mod.generate_and_validate_draft(run_dir, fresh=True, max_rounds=3)
+    # The first call for fresh=True must NOT be surgical repair prompt
+    assert "SURGICAL" not in calls[0]
+
+
+def test_batched_per_category_assembly_preserves_broadcast_sequence_and_sensitive(tmp_path, monkeypatch):
+    """Verify batched per-category assembly preserves strict broadcast sequence, deterministic sensitive flags, and valid evidence URLs."""
+    from src.utils.llm_writer import _generate_batched_headlines_draft
+
+    categories_setup = [
+        ("sports", "Sports League Title", False),
+        ("national_politics", "Tragic crash leaves three killed in highway collision", True),
+        ("national_politics", "Parliament passes infrastructure spending bill", False),
+        ("science_technology", "Telecom expands fiber network", False),
+        ("business_economics", "Central bank updates interest rates", False),
+        ("culture_entertainment", "Heritage festival opens in Patan", False),
+        ("society_local", "Hospital receives modern diagnostic equipment", False),
+    ]
+
+    shortlist = []
+    for idx, (cat, title, is_fatal) in enumerate(categories_setup, 1):
+        url = f"https://news.com/item_{idx}"
+        body = "Multiple casualties and killed individuals reported in fatal collision." if is_fatal else "Regular factual report on national development."
+        shortlist.append({
+            "cluster_id": f"c_{idx:02d}",
+            "primary_title": title,
+            "category_guess": cat,
+            "editorial_priority": 9.0 - (idx * 0.1),
+            "sources": [f"Outlet {idx}"],
+            "urls": [url],
+            "articles": [{"url": url, "title": title, "full_text": body}],
+        })
+
+    def fake_call_llm(provider, model, messages, timeout=60):
+        content = messages[-1]["content"]
+        if "outro" in content.lower():
+            return json.dumps({
+                "headline": "Daily Briefing Concludes",
+                "narration": "That concludes our daily news briefing for tonight. Thank you for watching and stay safe.",
+                "visual_keywords": ["kathmandu skyline", "studio"],
+            })
+        import re
+        cids = re.findall(r'cluster_id: "(c_\d+)"', content)
+        scenes = [
+            {
+                "cluster_id": cid,
+                "headline": f"Report on event {cid}",
+                "narration": f"Authorities in Kathmandu confirmed progress on project {cid} during official briefing today.",
+                "visual_keywords": ["kathmandu", "press briefing", "nepal update"],
+            }
+            for cid in cids
+        ]
+        return json.dumps({"scenes": scenes})
+
+    import src.utils.llm_writer as llm_writer_mod
+    monkeypatch.setattr(llm_writer_mod, "_call_llm", fake_call_llm)
+
+    editor_cfg = {
+        "sensitive_triggers": ["death", "killed", "collision", "fatal"],
+        "sensitive_exclusions": ["minor rain"],
+    }
+    intro_info = {
+        "headline": "Daily News Briefing",
+        "narration": "The top headlines, breaking news updates, and major developments from across the nation right now.",
+        "visual_keywords": ["kathmandu valley", "news studio"],
+    }
+
+    draft, selection = _generate_batched_headlines_draft(
+        shortlist=shortlist,
+        manifest={"date": "2026-11-29", "run_kind": "test"},
+        rdir=tmp_path,
+        intro_info=intro_info,
+        editor_cfg=editor_cfg,
+        chosen_provider="gemini",
+        chosen_model="fake-model",
+        min_stories=5,
+        max_stories=10,
+    )
+
+    scenes = draft["scenes"]
+    assert scenes[0]["id"] == "intro"
+    assert scenes[0]["type"] == "intro"
+    assert scenes[-1]["id"] == "outro"
+    assert scenes[-1]["type"] == "outro"
+
+    story_scenes = scenes[1:-1]
+    assert len(story_scenes) == 7
+
+    # 1. Strict broadcast sequence verification:
+    # national_politics -> society_local -> culture_entertainment -> business_economics -> science_technology -> sports
+    expected_seq = [
+        "national_politics",
+        "national_politics",
+        "society_local",
+        "culture_entertainment",
+        "business_economics",
+        "science_technology",
+        "sports",
+    ]
+    actual_seq = [s["category"] for s in story_scenes]
+    assert actual_seq == expected_seq
+
+    # 2. Sequential scene IDs: scene_01, scene_02, ...
+    for idx, s in enumerate(story_scenes, 1):
+        assert s["id"] == f"scene_{idx:02d}"
+
+    # 3. Deterministic sensitive flags:
+    # Cluster 2 (fatal collision) must be sensitive: True
+    crash_scene = story_scenes[0]  # First national_politics scene is the fatal collision (prio 8.8 vs 8.7)
+    assert crash_scene["sensitive"] is True
+
+    # Other non-fatal scenes must be sensitive: False
+    for s in story_scenes[1:]:
+        assert s["sensitive"] is False
+
+    # 4. Evidence sync: sentence_index 0 mapped to source_url
+    for s in story_scenes:
+        ev = s.get("evidence", [])
+        assert len(ev) == 1
+        assert ev[0]["sentence_index"] == 0
+        assert ev[0]["source_url"] in s["source_urls"]
+
+    # 5. Selection clusters
+    assert len(selection["selected_clusters"]) == 7
+
+
 
 
 

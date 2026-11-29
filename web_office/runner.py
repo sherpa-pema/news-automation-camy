@@ -4,11 +4,14 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
+import logging
 import os
 from pathlib import Path
 import subprocess
 import sys
 from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 from src.utils.manifest import (
     get_global_lock_path,
@@ -133,7 +136,13 @@ class OfficeJobManager:
         if cb in self.output_callbacks:
             self.output_callbacks.remove(cb)
 
-    async def start_job(self, run_date: str, action: str, args: list[str]) -> ActiveJob:
+    async def start_job(
+        self,
+        run_date: str,
+        action: str,
+        args: list[str],
+        on_complete: Callable[[ActiveJob], Any] | None = None,
+    ) -> ActiveJob:
         async with self._lock:
             busy, reason = self.check_global_concurrency(run_date)
             if busy:
@@ -167,12 +176,17 @@ class OfficeJobManager:
             )
             job.proc = proc
 
-            task = asyncio.create_task(self._monitor_process(job, proc))
+            task = asyncio.create_task(self._monitor_process(job, proc, on_complete=on_complete))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
             return job
 
-    async def _monitor_process(self, job: ActiveJob, proc: asyncio.subprocess.Process) -> None:
+    async def _monitor_process(
+        self,
+        job: ActiveJob,
+        proc: asyncio.subprocess.Process,
+        on_complete: Callable[[ActiveJob], Any] | None = None,
+    ) -> None:
         try:
             if proc.stdout is not None:
                 while True:
@@ -208,6 +222,15 @@ class OfficeJobManager:
                 job.returncode = -1
         finally:
             self._prune_jobs()
+            if on_complete is not None and job.status == "done":
+                try:
+                    res = on_complete(job)
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception as exc:
+                    err_msg = f"[ERROR] on_complete callback exception: {exc}"
+                    job.output_tail.append(err_msg)
+                    logger.error(err_msg)
 
     def _prune_jobs(self) -> None:
         """Prunes finished jobs to retain only the latest job per run, capping total jobs."""

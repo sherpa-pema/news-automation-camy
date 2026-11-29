@@ -12,3 +12,15 @@
 ## 2026-11-25 — Unified Configuration Propagation
 - **Context**: Divergence between `EditorAgent.prepare()`, `editor_brief.py`, and `editor_validator.py`.
 - **Rule**: Whenever format or mode rules dictate validation constraints, the mode must be authoritatively written to `budget.json` (`format: headlines | focused`) during `prepare()`. Brief generation, writer system prompts, and validator must all consume `budget["format"]` so prompt instructions and validation checks never contradict each other.
+
+## 2026-11-29 — Editor Agent AI Drafting Convergence & Batched Per-Category Drafting
+- **Date**: 2026-11-29
+- **Decision**: Lock structural, category sequencing, evidence, and sensitive trigger fields in Python, and draft headlines in small per-category batches rather than a single monolithic LLM prompt.
+- **Why**: Monolithic LLM calls attempting to generate 20-26 scenes simultaneously suffered high compound error rates (malformed category orders, dropped evidence mappings, unhandled sensitive flags, and estimated duration boundary misses). In addition, retry clicks previously discarded existing drafts and started from scratch, and duration boundary errors disabled surgical repair.
+- **Trade-offs**: Multiple compact LLM calls concurrently executed via `ThreadPoolExecutor(max_workers=3)` increase HTTP request count slightly, but drastically reduce latency per batch, prompt token count, and failure surface. Surgical resumption and deterministic pre-patches allow drafts to converge reliably to `awaiting_approval` on the very first click without requiring full rewrites.
+
+### 2026-11-29: Web Office Auto-Approve Auto-Chaining & Soft-Lock Prevention
+- **Date**: 2026-11-29
+- **Decision**: Added `on_complete` lifecycle hook to `OfficeJobManager` to seamlessly auto-chain `--prepare-media` upon successful auto-approval of `draft-ai`. Fixed Card 4 UI soft-lock by conditioning the preparation spinner on actual running state (`prepActive`) and rendering an explicit `▶ Start Voice & Visual Prep` recovery button when idle. Replaced disabled "Approve Script" button with a green `✅ Script Approved` badge and added confirmation prompts when re-drafting over approved scripts.
+- **Why**: Prevent UI deadlocks where users were left with a fake spinner and zero buttons after automated approvals, and clarify that the script is already approved rather than presenting an ambiguous disabled action.
+- **Trade-offs**: Decoupled process chaining through `on_complete` preserves single-stage pipeline isolation while guaranteeing smooth end-to-end automation. Explicit recovery buttons ensure the Web Office UI can always recover from CLI or mid-run interruptions.

@@ -7,6 +7,7 @@ from datetime import datetime
 import hmac
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -52,7 +53,7 @@ from src.utils.manifest import (
 )
 from src.utils.office_events import emit_office_event
 from web_office.broadcaster import BroadcasterManager
-from web_office.runner import OfficeJobManager, terminate_pid_tree
+from web_office.runner import ActiveJob, OfficeJobManager, terminate_pid_tree
 from web_office.watcher import (
     build_replay_events,
     clear_run_state_cache,
@@ -60,6 +61,8 @@ from web_office.watcher import (
     read_run_state,
     tail_new_lines,
 )
+
+logger = logging.getLogger("web_office.server")
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -217,6 +220,7 @@ class MorningRequest(BaseModel):
 class DraftAIRequest(BaseModel):
     provider: Literal["zhipu", "bigmodel", "gemini", "anthropic", "openai", "ollama"] | None = None
     auto_approve: bool = False
+    fresh: bool = False
 
 
 class DraftManualRequest(BaseModel):
@@ -645,8 +649,48 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
             args.extend(["--provider", body.provider])
         if body.auto_approve:
             args.append("--auto-approve")
+        if body.fresh:
+            args.append("--fresh")
+
+        async def _maybe_start_prepare_media(finished_job: ActiveJob) -> None:
+            run_dir = runs_dir / run_date
+            manifest_path = run_dir / "manifest.json"
+            if not manifest_path.exists():
+                return
+            manifest = load_manifest(manifest_path)
+            stages = manifest.get("stages", {})
+            ed_status = stages.get("editor", {}).get("status")
+            media_status = stages.get("media", {}).get("status")
+            voice_status = stages.get("voice", {}).get("status")
+            has_picker = (run_dir / "media" / "review" / "picker.html").exists()
+
+            if (
+                ed_status == "done"
+                and media_status in (None, "pending")
+                and voice_status in (None, "pending")
+                and not has_picker
+            ):
+                try:
+                    await job_manager.start_job(
+                        run_date,
+                        "prepare-media",
+                        ["run_daily.py", "--prepare-media", "--date", run_date],
+                    )
+                except RuntimeError as exc:
+                    logger.warning("Auto-chain prepare-media skipped for %s: %s", run_date, exc)
+
         try:
-            job = await job_manager.start_job(run_date, "draft-ai", args)
+            job = await job_manager.start_job(
+                run_date,
+                "draft-ai",
+                args,
+                on_complete=_maybe_start_prepare_media,
+            )
+        except TypeError as te:
+            if "on_complete" in str(te):
+                job = await job_manager.start_job(run_date, "draft-ai", args)
+            else:
+                raise
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"ok": True, "job_id": job.job_id, "action": "draft-ai"}

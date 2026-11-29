@@ -13,6 +13,7 @@ Supported providers (configured via environment variables or `.env`):
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
 import os
@@ -290,6 +291,8 @@ def _is_word_budget_global_error(message: str) -> bool:
         or "total word count" in low
         or "total words" in low
         or "word budget" in low
+        or "total estimated duration" in low
+        or "estimated duration" in low
     )
 
 
@@ -469,10 +472,44 @@ def _extract_repaired_scenes(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+def _load_broadcast_sequence_rules() -> list[tuple[int, str, str, set[str]]]:
+    """Loads broadcast category sequence rules from config/editor.yaml or fallback."""
+    import yaml
+
+    cfg_path = Path("config/editor.yaml")
+    broadcast_seq_cfg = None
+    if cfg_path.exists():
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                y = yaml.safe_load(f) or {}
+                broadcast_seq_cfg = y.get("broadcast_sequence")
+        except Exception:
+            broadcast_seq_cfg = None
+
+    if broadcast_seq_cfg and isinstance(broadcast_seq_cfg, list):
+        rules = []
+        for idx, entry in enumerate(broadcast_seq_cfg, 1):
+            s_id = entry.get("id", f"scene_{idx:02d}")
+            s_cat = entry.get("category", "")
+            s_aliases = set(entry.get("aliases", [s_cat])) | {s_cat}
+            rules.append((idx, s_id, s_cat, s_aliases))
+        return rules
+
+    return [
+        (1, "scene_01", "national_politics", {"national_politics", "politics", "political", "government", "parliament"}),
+        (2, "scene_02", "society_local", {"society_local", "society", "social", "local", "education", "health", "transport", "disaster", "crime", "weather", "climate", "environment", "international", "world"}),
+        (3, "scene_03", "culture_entertainment", {"culture_entertainment", "culture", "cultural", "entertainment", "heritage", "festival", "arts", "tourism"}),
+        (4, "scene_04", "business_economics", {"business_economics", "economy", "economic", "business", "market", "finance", "trade"}),
+        (5, "scene_05", "science_technology", {"science_technology", "technology", "tech", "science", "digital", "telecom", "cyber"}),
+        (6, "scene_06", "sports", {"sports", "sport", "cricket", "football", "athletics"}),
+    ]
+
+
 def _apply_deterministic_pre_patches(
     draft_obj: dict[str, Any],
     rep: dict[str, Any],
     intro_info: dict[str, Any] | None = None,
+    shortlist: list[dict[str, Any]] | None = None,
 ) -> bool:
     """Applies deterministic, zero-latency Python fixes to common LLM formatting mistakes."""
     from src.utils.editor_validator import split_sentences
@@ -489,17 +526,54 @@ def _apply_deterministic_pre_patches(
         if idx is not None:
             error_by_idx.setdefault(int(idx), []).append(str(err.get("message", "")).lower())
 
+    shortlist_urls: set[str] = set()
+    if shortlist and isinstance(shortlist, list):
+        for c in shortlist:
+            if isinstance(c, dict):
+                for u in c.get("urls") or []:
+                    if u:
+                        shortlist_urls.add(u)
+                for a in c.get("articles") or []:
+                    if isinstance(a, dict) and a.get("url"):
+                        shortlist_urls.add(a["url"])
+
+    # 1. Stable-sort story scenes by the broadcast category sequence defined in config/editor.yaml
+    rules = _load_broadcast_sequence_rules()
+
+    def get_cat_rank(sc: dict[str, Any]) -> int:
+        cat_val = (sc.get("category") or "").strip().lower()
+        for idx, _, s_cat, s_aliases in rules:
+            if cat_val == s_cat or cat_val in s_aliases:
+                return idx
+        return 999
+
+    intro_scenes = [sc for sc in scenes if sc.get("type") == "intro" or sc.get("id") == "intro"]
+    outro_scenes = [sc for sc in scenes if sc.get("type") == "outro" or sc.get("id") == "outro"]
+    story_scenes = [sc for sc in scenes if sc not in intro_scenes and sc not in outro_scenes]
+
+    sorted_story = sorted(story_scenes, key=get_cat_rank)
+    if [id(s) for s in sorted_story] != [id(s) for s in story_scenes]:
+        patched = True
+        story_scenes = sorted_story
+        # Re-number story scene IDs cleanly (scene_01, scene_02, ...)
+        for idx, sc in enumerate(story_scenes, start=1):
+            clean_id = f"scene_{idx:02d}"
+            sc["id"] = clean_id
+
+    scenes = intro_scenes + story_scenes + outro_scenes
+    draft_obj["scenes"] = scenes
+
     for i, sc in enumerate(scenes):
-        sc_type = sc.get("type")
+        sc_type = sc.get("type") or ("intro" if sc.get("id") == "intro" else ("outro" if sc.get("id") == "outro" else "story"))
         err_msgs = error_by_idx.get(i, [])
 
-        # 1. Trailing period on headline
+        # 2. Trailing period on headline
         hl = sc.get("headline", "")
         if hl.endswith("."):
             sc["headline"] = hl.rstrip(".")
             patched = True
 
-        # 2. Intro/Outro category and evidence hygiene
+        # 3. Intro/Outro category and evidence hygiene
         if sc_type in ("intro", "outro"):
             if sc.get("category") is not None:
                 sc["category"] = None
@@ -508,7 +582,7 @@ def _apply_deterministic_pre_patches(
                 sc["evidence"] = []
                 patched = True
 
-        # 3. Intro passive greetings
+        # 4. Intro passive greetings
         if sc_type == "intro" and intro_info:
             has_greeting_err = any("passive greetings" in m for m in err_msgs)
             if has_greeting_err:
@@ -517,13 +591,39 @@ def _apply_deterministic_pre_patches(
                     sc["spoken_text"] = None
                 patched = True
 
-        # 4. Sensitive flag missing
+        # 5. Sensitive flag missing
         if any("sensitive is false" in m for m in err_msgs):
             if not sc.get("sensitive", False):
                 sc["sensitive"] = True
                 patched = True
 
-        # 5. Multi-sentence story narration in single-line headlines mode
+        # 6. visual_keywords: if more than 5, deterministically slice to 5
+        vk = sc.get("visual_keywords")
+        if isinstance(vk, list) and len(vk) > 5:
+            sc["visual_keywords"] = vk[:5]
+            patched = True
+
+        # 7. Single-line headlines evidence sync:
+        # If story scene has valid source_urls matching a shortlisted cluster but is missing evidence for sentence_index 0,
+        # populate evidence = [{"sentence_index": 0, "source_url": chosen_url}]
+        if sc_type == "story":
+            src_urls = sc.get("source_urls")
+            if isinstance(src_urls, list) and src_urls:
+                ev_list = sc.get("evidence")
+                has_ev_0 = isinstance(ev_list, list) and any(
+                    isinstance(e, dict) and e.get("sentence_index") == 0 and e.get("source_url")
+                    for e in ev_list
+                )
+                if not has_ev_0:
+                    chosen_url = None
+                    if shortlist_urls:
+                        chosen_url = next((u for u in src_urls if u in shortlist_urls), None)
+                    if not chosen_url:
+                        chosen_url = src_urls[0]
+                    sc["evidence"] = [{"sentence_index": 0, "source_url": chosen_url}]
+                    patched = True
+
+        # 8. Multi-sentence story narration in single-line headlines mode
         if sc_type == "story" and any("strictly 1 sentence" in m for m in err_msgs):
             narr = sc.get("narration", "")
             sents = split_sentences(narr)
@@ -537,11 +637,524 @@ def _apply_deterministic_pre_patches(
                         sc["spoken_text"] = sp_sents[0].strip() if sp_sents else None
                     ev = [e for e in sc.get("evidence", []) if e.get("sentence_index") == 0]
                     if not ev and sc.get("source_urls"):
-                        ev = [{"sentence_index": 0, "source_url": sc["source_urls"][0]}]
+                        chosen_url = (
+                            next((u for u in sc["source_urls"] if u in shortlist_urls), None)
+                            if shortlist_urls
+                            else sc["source_urls"][0]
+                        ) or sc["source_urls"][0]
+                        ev = [{"sentence_index": 0, "source_url": chosen_url}]
                     sc["evidence"] = ev
                     patched = True
 
     return patched
+
+
+def _assess_surgical_repair(
+    current_draft_obj: dict[str, Any],
+    rep: dict[str, Any],
+    shortlist: list[dict[str, Any]],
+    budget: dict[str, Any],
+    intro_info: dict[str, Any] | None,
+) -> tuple[bool, list[int], list[dict[str, Any]], list[dict[str, str]]]:
+    """Evaluates whether current errors can be fixed surgically.
+
+    Returns:
+        (can_surgical, failing_indices, structured_errors, repair_messages)
+    """
+    scenes_list = current_draft_obj.get("scenes") or []
+    structured_errors = list(rep.get("structured_errors") or [])
+    global_errors = [e for e in structured_errors if e.get("scene_index") is None]
+    non_budget_global_errors = [
+        e for e in global_errors if not _is_word_budget_global_error(str(e.get("message", "")))
+    ]
+    budget_only_global = bool(global_errors) and not non_budget_global_errors
+    failing_indices = sorted(
+        {int(e["scene_index"]) for e in structured_errors if e.get("scene_index") is not None}
+    )
+
+    if budget_only_global and not failing_indices and scenes_list:
+        total_w = int((rep.get("metrics") or {}).get("total_words") or sum(len(s.get("narration", "").split()) for s in scenes_list))
+        g_min = int(budget.get("min_total_words", 250))
+        g_max = int(budget.get("max_total_words", 380))
+        dur_range = budget.get("duration_range_sec") or [
+            budget.get("min_duration_sec", 120.0),
+            budget.get("max_duration_sec", 180.0),
+        ]
+        min_dur = float(dur_range[0])
+        max_dur = float(dur_range[1])
+        is_headlines = not (0 < len(shortlist) < 8)
+        if is_headlines and len(scenes_list) < 20:
+            min_dur = min_dur * (len(scenes_list) / 20.0)
+        total_est_dur = float((rep.get("metrics") or {}).get("total_est_duration_sec", 0.0))
+
+        story_wcs = [
+            (len(sc.get("narration", "").split()), i)
+            for i, sc in enumerate(scenes_list)
+            if sc.get("type", "story") == "story" and sc.get("id") not in ("intro", "outro")
+        ]
+        if story_wcs:
+            if total_w > g_max or (total_est_dur > 0 and total_est_dur > max_dur + 5.0):
+                story_wcs.sort(reverse=True)
+                picked = [i for _, i in story_wcs[:3]]
+                adj_msg = f"Global budget exceeded (words: {total_w}/{g_max}, duration: {total_est_dur:.1f}s/{max_dur + 5.0:.1f}s); tighten this scene slightly while preserving facts."
+            elif total_w < g_min or (total_est_dur > 0 and total_est_dur < min_dur - 5.0):
+                story_wcs.sort()
+                picked = [i for _, i in story_wcs[:3]]
+                adj_msg = f"Global budget below minimum (words: {total_w}/{g_min}, duration: {total_est_dur:.1f}s/{min_dur - 5.0:.1f}s); expand this scene slightly within its single-sentence limit."
+            else:
+                story_wcs.sort(reverse=True)
+                picked = [i for _, i in story_wcs[:3]]
+                adj_msg = "Adjust this scene slightly to satisfy global word/duration budget constraints."
+            failing_indices = sorted(picked)
+            structured_errors = list(structured_errors) + [
+                {"scene_index": idx, "scene_id": scenes_list[idx].get("id"), "message": adj_msg}
+                for idx in failing_indices
+            ]
+
+    diversity_ok = True
+    story_count = sum(1 for sc in scenes_list if sc.get("type", "story") == "story" and sc.get("id") not in ("intro", "outro"))
+    if len(shortlist) >= 5 and story_count >= 2:
+        url_to_cid = {
+            a.get("url", ""): c.get("cluster_id")
+            for c in shortlist
+            for a in c.get("articles", [])
+            if isinstance(a, dict)
+        }
+        story_cids: list[str] = []
+        for sc in scenes_list:
+            if sc.get("type", "story") == "story" and sc.get("id") not in ("intro", "outro"):
+                cid = next((url_to_cid[u] for u in sc.get("source_urls", []) if u in url_to_cid), None)
+                if cid:
+                    story_cids.append(cid)
+        if len(story_cids) == story_count and len(set(story_cids)) < story_count:
+            diversity_ok = False
+
+    can_surgical = (
+        len(scenes_list) >= 3
+        and not non_budget_global_errors
+        and diversity_ok
+        and 0 < len(failing_indices) < len(scenes_list)
+    )
+
+    if can_surgical:
+        repair_prompt = _build_surgical_repair_prompt(
+            scenes=scenes_list,
+            failing_indices=failing_indices,
+            structured_errors=structured_errors,
+            shortlist=shortlist,
+            budget=budget,
+            intro_info=intro_info,
+        )
+        return True, failing_indices, structured_errors, [{"role": "user", "content": repair_prompt}]
+
+    return False, failing_indices, structured_errors, []
+
+
+def _is_cluster_sensitive(cluster: dict[str, Any], cfg: dict[str, Any] | None = None) -> bool:
+    """Pre-computes sensitive: True in Python for any cluster matching sensitive triggers."""
+    if cfg is None:
+        cfg_path = Path("config/editor.yaml")
+        if cfg_path.exists():
+            try:
+                import yaml
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    cfg = yaml.safe_load(f) or {}
+            except Exception:
+                cfg = {}
+        else:
+            cfg = {}
+
+    triggers = cfg.get("sensitive_triggers", [])
+    exclusions = cfg.get("sensitive_exclusions", [])
+    text_parts = [cluster.get("primary_title", "")]
+    for a in cluster.get("articles", []):
+        if isinstance(a, dict):
+            text_parts.append(a.get("title", ""))
+            text_parts.append(a.get("full_text", ""))
+            text_parts.append(a.get("text_summary", ""))
+    comb = " ".join(text_parts).lower()
+    for excl in exclusions:
+        if excl and excl.lower() in comb:
+            comb = comb.replace(excl.lower(), " ")
+    for trig in triggers:
+        if not trig:
+            continue
+        pattern = rf"\b{re.escape(trig.lower())}\b"
+        if re.search(pattern, comb):
+            return True
+    return False
+
+
+def _group_and_select_clusters(
+    shortlist: list[dict[str, Any]],
+    rules: list[tuple[int, str, str, set[str]]],
+    min_stories: int,
+    max_stories: int,
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Groups shortlisted clusters into the 6 ordered broadcast categories and selects up to max_stories."""
+    by_category: dict[str, list[dict[str, Any]]] = {rule[2]: [] for rule in rules}
+    alias_to_cat: dict[str, str] = {}
+    for _, _, s_cat, s_aliases in rules:
+        for alias in s_aliases:
+            alias_to_cat[alias.lower()] = s_cat
+
+    for c in shortlist:
+        c_cat = (c.get("category_guess") or "").strip().lower()
+        target_cat = alias_to_cat.get(c_cat)
+        if not target_cat:
+            for a in c.get("articles", []):
+                if isinstance(a, dict):
+                    hint = (a.get("category_hint") or "").strip().lower()
+                    if hint in alias_to_cat:
+                        target_cat = alias_to_cat[hint]
+                        break
+        if not target_cat:
+            target_cat = "society_local"
+        by_category[target_cat].append(c)
+
+    for cat in by_category:
+        by_category[cat].sort(key=lambda x: float(x.get("editorial_priority") or 0.0), reverse=True)
+
+    selected_by_category: dict[str, list[dict[str, Any]]] = {rule[2]: [] for rule in rules}
+    total_selected = 0
+    cap_per_cat = 4
+    for rule in rules:
+        cat = rule[2]
+        available = by_category[cat]
+        take = available[:cap_per_cat]
+        selected_by_category[cat].extend(take)
+        total_selected += len(take)
+
+    if total_selected < max_stories:
+        remaining: list[tuple[float, str, dict[str, Any]]] = []
+        for cat, clusters in by_category.items():
+            for c in clusters[cap_per_cat:]:
+                prio = float(c.get("editorial_priority") or 0.0)
+                remaining.append((prio, cat, c))
+        remaining.sort(key=lambda x: x[0], reverse=True)
+        for _, cat, c in remaining:
+            if total_selected >= max_stories:
+                break
+            selected_by_category[cat].append(c)
+            total_selected += 1
+
+    result = []
+    for rule in rules:
+        cat = rule[2]
+        if selected_by_category[cat]:
+            result.append((cat, selected_by_category[cat]))
+    return result
+
+
+def _build_category_prompt(category_name: str, clusters: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Builds a compact prompt for a single category block."""
+    cluster_prompts = []
+    for idx, c in enumerate(clusters, 1):
+        cid = c.get("cluster_id", f"c_{idx}")
+        title = c.get("primary_title", "")
+        article_texts = []
+        for a in c.get("articles", [])[:2]:
+            if isinstance(a, dict):
+                a_title = a.get("title", "")
+                a_summ = a.get("text_summary") or a.get("full_text") or ""
+                words = a_summ.split()[:50]
+                if words:
+                    excerpt = " ".join(words)
+                    article_texts.append(f"  * {a_title}: {excerpt}")
+        articles_block = "\n".join(article_texts)
+        notes = c.get("synthesis_notes") or ""
+        notes_line = f"  * Editorial notes: {notes}" if notes else ""
+        cluster_prompts.append(
+            f"Story Cluster {idx} (cluster_id: \"{cid}\"):\n"
+            f"Title: {title}\n"
+            f"{articles_block}\n"
+            f"{notes_line}".strip()
+        )
+
+    all_clusters_text = "\n\n".join(cluster_prompts)
+
+    system_instruction = (
+        f"You are a broadcast news writer drafting single-line headline scenes for the '{category_name}' category block.\n"
+        "For each story cluster listed below, write exactly ONE story scene with these 3 creative fields:\n"
+        "1. cluster_id: the exact cluster_id provided.\n"
+        "2. headline: max 10 words, sentence case, NO ending period.\n"
+        "3. narration: strictly ONE single spoken sentence (10 to 22 words, target ~15 words) summarizing the core event.\n"
+        "   - ZERO digits (0-9), ZERO %, $, &, /, (), []. Spell all numbers out in plain words (e.g. 'fourteen', 'twenty percent').\n"
+        "   - Do NOT invent numbers. If an exact number is not in the source text, use qualitative language ('several', 'substantially').\n"
+        "   - ASCII characters only.\n"
+        "4. visual_keywords: exactly 3 to 5 generic Nepal-appropriate stock phrases (e.g. [\"kathmandu valley\", \"government building\", \"official press conference\"]). No Western blocked terms.\n\n"
+        "Respond with a SINGLE JSON object with key 'scenes':\n"
+        "{\n"
+        '  "scenes": [\n'
+        '    {\n'
+        '      "cluster_id": "...",\n'
+        '      "headline": "...",\n'
+        '      "narration": "...",\n'
+        '      "visual_keywords": ["...", "..."]\n'
+        '    }\n'
+        "  ]\n"
+        "}"
+    )
+
+    return [
+        {"role": "user", "content": f"{system_instruction}\n\nCLUSTERS TO DRAFT:\n{all_clusters_text}"}
+    ]
+
+
+def _draft_category_batch(
+    category_name: str,
+    clusters: list[dict[str, Any]],
+    chosen_provider: str,
+    chosen_model: str,
+    max_local_retries: int = 2,
+) -> list[dict[str, Any]]:
+    """Calls LLM for a single category block and parses the returned creative scenes."""
+    messages = _build_category_prompt(category_name, clusters)
+
+    for attempt in range(max_local_retries + 1):
+        try:
+            raw_reply = _call_llm(chosen_provider, chosen_model, messages, timeout=60)
+            parsed = _extract_json_object(raw_reply)
+            if isinstance(parsed, list):
+                raw_scenes = parsed
+            elif isinstance(parsed.get("scenes"), list):
+                raw_scenes = parsed["scenes"]
+            elif isinstance(parsed.get("draft_script"), dict) and isinstance(parsed["draft_script"].get("scenes"), list):
+                raw_scenes = parsed["draft_script"]["scenes"]
+            elif "narration" in parsed:
+                raw_scenes = [parsed]
+            else:
+                raw_scenes = []
+
+            repaired = []
+            for idx, c in enumerate(clusters):
+                cid = c.get("cluster_id")
+                matched_sc = next((s for s in raw_scenes if isinstance(s, dict) and s.get("cluster_id") == cid), None)
+                if not matched_sc and idx < len(raw_scenes) and isinstance(raw_scenes[idx], dict):
+                    matched_sc = raw_scenes[idx]
+                if matched_sc:
+                    repaired.append({
+                        "cluster_id": cid,
+                        "headline": str(matched_sc.get("headline", c.get("primary_title", ""))).strip().rstrip("."),
+                        "narration": str(matched_sc.get("narration", "")).strip(),
+                        "visual_keywords": list(matched_sc.get("visual_keywords", ["kathmandu valley", "news report", "nepal update"]))[:5],
+                    })
+                else:
+                    title = c.get("primary_title", "News Update").rstrip(".")
+                    repaired.append({
+                        "cluster_id": cid,
+                        "headline": title[:60],
+                        "narration": f"{title} according to reports from local authorities today.",
+                        "visual_keywords": ["kathmandu valley", "press conference", "nepal update"],
+                    })
+
+            has_fatal = False
+            for sc in repaired:
+                if re.search(r"\d", sc["narration"]):
+                    has_fatal = True
+                    break
+            if not has_fatal:
+                return repaired
+            if attempt < max_local_retries:
+                messages.append({"role": "assistant", "content": raw_reply})
+                messages.append({"role": "user", "content": "Error: Digits found in narration. Spell all numbers out completely in English words (e.g. 'twenty four'). Return corrected JSON object."})
+                continue
+            return repaired
+        except Exception as e:
+            logger.warning(f"Category batch {category_name} attempt {attempt} failed: {e}")
+            if attempt == max_local_retries:
+                fallback_scenes = []
+                for c in clusters:
+                    title = c.get("primary_title", "News Update").rstrip(".")
+                    fallback_scenes.append({
+                        "cluster_id": c.get("cluster_id"),
+                        "headline": title[:60],
+                        "narration": f"{title} according to reports from local authorities today.",
+                        "visual_keywords": ["kathmandu valley", "press conference", "nepal update"],
+                    })
+                return fallback_scenes
+
+    return []
+
+
+def _draft_outro(chosen_provider: str, chosen_model: str) -> dict[str, Any]:
+    """Generates outro scene via compact LLM prompt with reliable fallback."""
+    messages = [
+        {
+            "role": "user",
+            "content": (
+                "Write a broadcast news outro scene for Nepal News Bot.\n"
+                "Return a SINGLE JSON object:\n"
+                "{\n"
+                '  "headline": "...",\n'
+                '  "narration": "...",\n'
+                '  "visual_keywords": ["...", "..."]\n'
+                "}\n"
+                "Rules:\n"
+                "- headline: max 10 words, no period (e.g. 'Daily News Briefing Concludes')\n"
+                "- narration: 12 to 22 words thanking viewers and closing the broadcast, zero digits (0-9), ASCII only.\n"
+                "- visual_keywords: 3 to 5 generic stock phrases (e.g. ['kathmandu skyline', 'news studio', 'broadcast sign off'])"
+            ),
+        }
+    ]
+    try:
+        raw_reply = _call_llm(chosen_provider, chosen_model, messages, timeout=45)
+        parsed = _extract_json_object(raw_reply)
+        sc = parsed.get("scene") or (parsed.get("draft_script", {}).get("scenes", [{}])[-1] if parsed.get("draft_script") else parsed)
+        if isinstance(sc, dict) and sc.get("narration"):
+            narr = str(sc["narration"]).strip()
+            if not re.search(r"\d", narr):
+                return {
+                    "id": "outro",
+                    "type": "outro",
+                    "category": None,
+                    "headline": str(sc.get("headline", "Daily Briefing Concludes")).strip().rstrip("."),
+                    "narration": narr,
+                    "visual_keywords": list(sc.get("visual_keywords", ["kathmandu skyline", "news studio", "broadcast sign off"]))[:5],
+                    "sensitive": False,
+                    "source": "Nepal News Desk",
+                    "source_urls": [],
+                    "evidence": [],
+                }
+    except Exception as e:
+        logger.warning(f"Outro generation via LLM failed ({e}); using canonical default.")
+
+    return {
+        "id": "outro",
+        "type": "outro",
+        "category": None,
+        "headline": "Daily Briefing Concludes",
+        "narration": "That concludes our daily news briefing for tonight. Thank you for watching Nepal News Bot and please stay safe this evening.",
+        "visual_keywords": ["kathmandu skyline", "news studio", "broadcast sign off"],
+        "sensitive": False,
+        "source": "Nepal News Desk",
+        "source_urls": [],
+        "evidence": [],
+    }
+
+
+def _generate_batched_headlines_draft(
+    shortlist: list[dict[str, Any]],
+    manifest: dict[str, Any],
+    rdir: Path,
+    intro_info: dict[str, Any],
+    editor_cfg: dict[str, Any],
+    chosen_provider: str,
+    chosen_model: str,
+    min_stories: int,
+    max_stories: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Generates a complete draft_script and selection object via batched per-category generation."""
+    rules = _load_broadcast_sequence_rules()
+    category_batches = _group_and_select_clusters(
+        shortlist,
+        rules=rules,
+        min_stories=min_stories,
+        max_stories=max_stories,
+    )
+
+    batch_results: dict[str, list[dict[str, Any]]] = {}
+    outro_scene: dict[str, Any] = {}
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        future_to_cat = {
+            executor.submit(_draft_category_batch, cat, clusters, chosen_provider, chosen_model): cat
+            for cat, clusters in category_batches
+        }
+        outro_future = executor.submit(_draft_outro, chosen_provider, chosen_model)
+
+        for future in as_completed(future_to_cat):
+            cat = future_to_cat[future]
+            try:
+                batch_results[cat] = future.result()
+            except Exception as exc:
+                logger.warning(f"Category batch {cat} worker failed: {exc}")
+                batch_results[cat] = []
+
+        try:
+            outro_scene = outro_future.result()
+        except Exception as exc:
+            logger.warning(f"Outro worker failed: {exc}")
+            outro_scene = _draft_outro(chosen_provider, chosen_model)
+
+    story_scenes: list[dict[str, Any]] = []
+    story_counter = 1
+    selected_cluster_ids: list[str] = []
+
+    for cat, clusters in category_batches:
+        scenes_data = batch_results.get(cat) or []
+        cid_to_scene = {s["cluster_id"]: s for s in scenes_data if "cluster_id" in s}
+        for idx, c in enumerate(clusters):
+            cid = c.get("cluster_id")
+            if cid:
+                selected_cluster_ids.append(cid)
+            sc_creative = cid_to_scene.get(cid)
+            if not sc_creative and idx < len(scenes_data):
+                sc_creative = scenes_data[idx]
+
+            urls = c.get("urls") or [a.get("url") for a in c.get("articles", []) if isinstance(a, dict) and a.get("url")]
+            primary_url = urls[0] if urls else "https://example.com/news"
+
+            raw_hl = sc_creative.get("headline", c.get("primary_title", "")).strip() if sc_creative else str(c.get("primary_title", "News Update"))
+            hl = raw_hl.rstrip(".")
+            hl_words = hl.split()
+            if len(hl_words) > 10:
+                hl = " ".join(hl_words[:10])
+
+            raw_narr = sc_creative.get("narration", "").strip() if sc_creative else ""
+            if not raw_narr:
+                raw_narr = f"{hl} as reported by authorities in Nepal today."
+
+            vk = list(sc_creative.get("visual_keywords", ["kathmandu valley", "breaking news", "regional update"]))[:5] if sc_creative else ["kathmandu valley", "breaking news", "regional update"]
+            sensitive = _is_cluster_sensitive(c, editor_cfg)
+            src = c.get("sources", ["Nepal News Desk"])[0] if c.get("sources") else "Nepal News Desk"
+
+            story_scenes.append({
+                "id": f"scene_{story_counter:02d}",
+                "type": "story",
+                "category": cat,
+                "headline": hl,
+                "narration": raw_narr,
+                "visual_keywords": vk,
+                "sensitive": sensitive,
+                "source": src,
+                "source_urls": urls,
+                "evidence": [{"sentence_index": 0, "source_url": primary_url}],
+            })
+            story_counter += 1
+
+    intro_scene = {
+        "id": "intro",
+        "type": "intro",
+        "category": None,
+        "headline": str(intro_info.get("headline", "Daily News Briefing")).rstrip("."),
+        "narration": intro_info.get("narration", "The top headlines, breaking news updates, and major developments from across the nation right now."),
+        "visual_keywords": list(intro_info.get("visual_keywords", ["kathmandu valley", "news studio", "map of nepal"]))[:5],
+        "sensitive": False,
+        "source": "Nepal News Desk",
+        "source_urls": [],
+        "evidence": [],
+    }
+
+    draft_script_obj = {
+        "language": "English",
+        "origin": "editor",
+        "run_kind": manifest.get("run_kind", "test"),
+        "date": manifest.get("date") or rdir.name,
+        "scenes": [intro_scene] + story_scenes + [outro_scene],
+    }
+
+    skipped_clusters = [
+        {"cluster_id": c.get("cluster_id"), "reason": "Budget cap reached"}
+        for c in shortlist
+        if c.get("cluster_id") not in selected_cluster_ids
+    ]
+    selection_obj = {
+        "selected_clusters": [{"cluster_id": cid, "reason": "Shortlisted priority story"} for cid in selected_cluster_ids],
+        "skipped_clusters": skipped_clusters,
+    }
+
+    return draft_script_obj, selection_obj
 
 
 def generate_and_validate_draft(
@@ -550,6 +1163,7 @@ def generate_and_validate_draft(
     provider: str | None = None,
     max_rounds: int = 5,
     categories: list[str] | str | None = None,
+    fresh: bool = False,
 ) -> dict[str, Any]:
     """Generates draft_script.json + selection.json via LLM and validates up to max_rounds."""
     from src.agents.editor import EditorAgent
@@ -657,7 +1271,63 @@ def generate_and_validate_draft(
     repair_messages: list[dict[str, str]] = []
     failing_indices: list[int] = []
     current_draft_obj: dict[str, Any] = {}
+    structured_errors: list[dict[str, Any]] = []
     surgical_rounds = 0
+
+    draft_script_path = script_dir / "draft_script.json"
+    val_report_path = script_dir / "validation_report.json"
+
+    # Resumption logic: if not fresh, check if existing draft can be repaired or pre-patched
+    if not fresh and draft_script_path.exists() and val_report_path.exists():
+        try:
+            prior_report = json.loads(val_report_path.read_text(encoding="utf-8"))
+            if not prior_report.get("is_valid", False):
+                loaded_draft = json.loads(draft_script_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_draft, dict) and loaded_draft.get("scenes"):
+                    current_draft_obj = loaded_draft
+                    patched = _apply_deterministic_pre_patches(
+                        current_draft_obj,
+                        prior_report,
+                        intro_info=intro_info,
+                        shortlist=shortlist,
+                    )
+                    if patched:
+                        _enforce_canonical_intro_scene(current_draft_obj, intro_info)
+                        draft_script_path.write_text(
+                            json.dumps(current_draft_obj, indent=2, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
+                        manifest = load_manifest(manifest_path) if manifest_path.exists() else {"stages": {}}
+                        editor_agent.validate_draft(manifest)
+                        re_rep = json.loads(val_report_path.read_text(encoding="utf-8"))
+                        if re_rep.get("is_valid"):
+                            return {
+                                "ok": True,
+                                "provider": chosen_provider,
+                                "model": chosen_model,
+                                "rounds": 0,
+                                "surgical_rounds": 0,
+                                "warnings": re_rep.get("warnings", []),
+                                "metrics": re_rep.get("metrics", {}),
+                            }
+                        prior_report = re_rep
+
+                    # Check if surgical repair can be initialized directly
+                    can_surg, surg_indices, surg_errors, surg_msgs = _assess_surgical_repair(
+                        current_draft_obj,
+                        prior_report,
+                        shortlist=shortlist,
+                        budget=budget,
+                        intro_info=intro_info,
+                    )
+                    if can_surg:
+                        mode = "surgical"
+                        failing_indices = surg_indices
+                        structured_errors = surg_errors
+                        repair_messages = surg_msgs
+        except Exception as exc:
+            logger.warning(f"Failed to resume from existing draft: {exc}; starting full draft.")
+            mode = "full"
 
     for round_idx in range(1, max_rounds + 1):
         emit_office_event(
@@ -709,20 +1379,42 @@ def generate_and_validate_draft(
                     encoding="utf-8",
                 )
             else:
-                raw_reply = _call_llm(chosen_provider, chosen_model, full_messages)
-                parsed = _extract_json_object(raw_reply)
-                current_draft_obj = parsed.get("draft_script") or parsed
-                selection_obj = parsed.get("selection") or {"selected_clusters": [], "skipped_clusters": []}
+                if not focused_bulletin:
+                    current_draft_obj, selection_obj = _generate_batched_headlines_draft(
+                        shortlist=shortlist,
+                        manifest=manifest,
+                        rdir=rdir,
+                        intro_info=intro_info,
+                        editor_cfg=editor_agent.editor_cfg,
+                        chosen_provider=chosen_provider,
+                        chosen_model=chosen_model,
+                        min_stories=min_stories,
+                        max_stories=max_stories,
+                    )
+                    _enforce_canonical_intro_scene(current_draft_obj, intro_info)
+                    (script_dir / "draft_script.json").write_text(
+                        json.dumps(current_draft_obj, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    (script_dir / "selection.json").write_text(
+                        json.dumps(selection_obj, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                else:
+                    raw_reply = _call_llm(chosen_provider, chosen_model, full_messages)
+                    parsed = _extract_json_object(raw_reply)
+                    current_draft_obj = parsed.get("draft_script") or parsed
+                    selection_obj = parsed.get("selection") or {"selected_clusters": [], "skipped_clusters": []}
 
-                _enforce_canonical_intro_scene(current_draft_obj, intro_info)
-                (script_dir / "draft_script.json").write_text(
-                    json.dumps(current_draft_obj, indent=2, ensure_ascii=False),
-                    encoding="utf-8",
-                )
-                (script_dir / "selection.json").write_text(
-                    json.dumps(selection_obj, indent=2, ensure_ascii=False),
-                    encoding="utf-8",
-                )
+                    _enforce_canonical_intro_scene(current_draft_obj, intro_info)
+                    (script_dir / "draft_script.json").write_text(
+                        json.dumps(current_draft_obj, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    (script_dir / "selection.json").write_text(
+                        json.dumps(selection_obj, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
         except Exception as e:
             logger.warning(f"Round {round_idx} LLM call or JSON extraction failed: {e}")
             if round_idx < max_rounds:
@@ -753,7 +1445,7 @@ def generate_and_validate_draft(
 
         # Deterministic zero-latency pre-patches (sensitive flags, intro greetings, trailing periods, category hygiene, multi-sentence headline trimming)
         structured_errors = rep.get("structured_errors") or []
-        if _apply_deterministic_pre_patches(current_draft_obj, rep, intro_info=intro_info):
+        if _apply_deterministic_pre_patches(current_draft_obj, rep, intro_info=intro_info, shortlist=shortlist):
             (script_dir / "draft_script.json").write_text(
                 json.dumps(current_draft_obj, indent=2, ensure_ascii=False),
                 encoding="utf-8",
@@ -793,79 +1485,21 @@ def generate_and_validate_draft(
             break
 
         # Determine whether errors are isolated to specific scene(s) or global
-        scenes_list = current_draft_obj.get("scenes") or []
-        global_errors = [e for e in structured_errors if e.get("scene_index") is None]
-        non_budget_global_errors = [
-            e for e in global_errors if not _is_word_budget_global_error(str(e.get("message", "")))
-        ]
-        budget_only_global = bool(global_errors) and not non_budget_global_errors
-        failing_indices = sorted(
-            {int(e["scene_index"]) for e in structured_errors if e.get("scene_index") is not None}
+        can_surg, surg_indices, surg_errors, surg_msgs = _assess_surgical_repair(
+            current_draft_obj,
+            rep,
+            shortlist=shortlist,
+            budget=budget,
+            intro_info=intro_info,
         )
-
-        # If ONLY global total word count failed (all individual scenes passed), select 2-3 story scenes to adjust surgically
-        if budget_only_global and not failing_indices and scenes_list:
-            total_w = int((rep.get("metrics") or {}).get("total_words") or sum(len(s.get("narration", "").split()) for s in scenes_list))
-            g_min = int(budget.get("min_total_words", 250))
-            g_max = int(budget.get("max_total_words", 380))
-            story_wcs = [
-                (len(sc.get("narration", "").split()), i)
-                for i, sc in enumerate(scenes_list)
-                if sc.get("type") == "story"
-            ]
-            if story_wcs:
-                if total_w > g_max:
-                    story_wcs.sort(reverse=True)
-                    picked = [i for _, i in story_wcs[:3]]
-                    adj_msg = f"Global word count ({total_w}) exceeds max ({g_max}); tighten this scene slightly while preserving facts."
-                else:
-                    story_wcs.sort()
-                    picked = [i for _, i in story_wcs[:3]]
-                    adj_msg = f"Global word count ({total_w}) is below min ({g_min}); expand this scene slightly within its single-sentence limit."
-                failing_indices = sorted(picked)
-                structured_errors = list(structured_errors) + [
-                    {"scene_index": idx, "scene_id": scenes_list[idx].get("id"), "message": adj_msg}
-                    for idx in failing_indices
-                ]
-
-        # Check story selection diversity when enough clusters exist in shortlist
-        diversity_ok = True
-        story_count = sum(1 for sc in scenes_list if sc.get("type") == "story")
-        if len(shortlist) >= 5 and story_count >= 2:
-            url_to_cid = {
-                a.get("url", ""): c.get("cluster_id")
-                for c in shortlist
-                for a in c.get("articles", [])
-            }
-            story_cids: list[str] = []
-            for sc in scenes_list:
-                if sc.get("type") == "story":
-                    cid = next((url_to_cid[u] for u in sc.get("source_urls", []) if u in url_to_cid), None)
-                    if cid:
-                        story_cids.append(cid)
-            if len(story_cids) == story_count and len(set(story_cids)) < story_count:
-                diversity_ok = False
-
-        can_surgical = (
-            len(scenes_list) >= 3
-            and not non_budget_global_errors
-            and diversity_ok
-            and 0 < len(failing_indices) < len(scenes_list)
-        )
-
-        if can_surgical:
+        if can_surg:
             mode = "surgical"
-            repair_prompt = _build_surgical_repair_prompt(
-                scenes=scenes_list,
-                failing_indices=failing_indices,
-                structured_errors=structured_errors,
-                shortlist=shortlist,
-                budget=budget,
-                intro_info=intro_info,
-            )
-            repair_messages = [{"role": "user", "content": repair_prompt}]
+            failing_indices = surg_indices
+            structured_errors = surg_errors
+            repair_messages = surg_msgs
         else:
             mode = "full"
+            scenes_list = current_draft_obj.get("scenes") or []
             scene_summary = []
             for sid, sres in (rep.get("scene_results") or {}).items():
                 wc = sres.get("word_count")
@@ -897,9 +1531,10 @@ def generate_and_validate_draft(
                     "CRITICAL: If an error states 'Cluster text contains sensitive trigger word ..., but sensitive is false', you MUST set \"sensitive\": true on that scene object."
                 )
             # Keep only initial brief + latest draft + latest feedback to prevent token snowballing across retries
+            prev_content = raw_reply if "raw_reply" in locals() else json.dumps(current_draft_obj, indent=2)
             full_messages = [
                 initial_user_message,
-                {"role": "assistant", "content": raw_reply},
+                {"role": "assistant", "content": prev_content},
                 {"role": "user", "content": "\n".join(feedback_parts)},
             ]
 

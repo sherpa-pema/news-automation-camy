@@ -256,16 +256,26 @@ export class DrawerManager {
       </div>
     `;
 
+    const isNeedsRevision = edStatus === "needs_revision";
+    const draftAiBtnLabel = isNeedsRevision ? "🔧 Repair Failing Scenes with AI" : "✨ Auto-Draft Script with AI";
+    const warningBanner = isNeedsRevision
+      ? `<div style="background:rgba(234,179,8,0.15);border:1px solid #eab308;color:#fef08a;padding:8px 12px;border-radius:6px;margin-bottom:10px;font-size:12px;line-height:1.4;">
+           <strong>Needs Revision:</strong> The previous AI draft has validation errors. Review <code>script_preview.md</code> below, then click Repair to surgically fix failing scenes or Fresh Rewrite to regenerate from scratch.
+         </div>`
+      : "";
+
     html += `
       <div class="card">
         <h4>2. Script Writing (${escapeHtml(edStatus)})</h4>
+        ${warningBanner}
         ${
           llm.configured
             ? `<p class="muted" style="margin-top:0">AI Writer ready: <strong>${escapeHtml(llm.provider)} / ${escapeHtml(llm.model)}</strong></p>`
             : `<p class="muted" style="margin-top:0">No API key in <code>.env</code> yet (set <code>ZHIPU_API_KEY</code>, <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, or <code>OLLAMA_MODEL</code>) — or paste JSON in the <strong>Manual Draft</strong> tab.</p>`
         }
         <div class="btn-row" style="align-items:center;">
-          <button class="btn btn-primary" id="btnDraftAi" ${busy || !arts.has_editor_brief || !llm.configured ? "disabled" : ""}>✨ Auto-Draft Script with AI</button>
+          <button class="btn btn-primary" id="btnDraftAi" ${busy || !arts.has_editor_brief || !llm.configured ? "disabled" : ""}>${draftAiBtnLabel}</button>
+          ${isNeedsRevision ? `<button class="btn btn-sm btn-ghost" id="btnDraftAiFresh" ${busy || !arts.has_editor_brief || !llm.configured ? "disabled" : ""} title="Discard previous draft and regenerate from scratch">↺ Fresh Rewrite</button>` : ""}
           ${arts.has_editor_brief ? `<button class="btn btn-sm" id="btnViewBrief">📄 Read editor_brief.md</button>` : ""}
           <label class="inline-check" title="Automatically approve if validation passes with zero errors">
             <input type="checkbox" id="chkAutoApproveAi" ${busy ? "disabled" : ""} />
@@ -283,14 +293,22 @@ export class DrawerManager {
             ? `<div class="preview-md">${escapeHtml(this.state.script_preview_md)}</div>`
             : `<p class="muted">No validated <code>script_preview.md</code> yet.</p>`
         }
-        <div class="btn-row">
-          <button class="btn btn-success" id="btnApprove" ${busy || edStatus !== "awaiting_approval" ? "disabled" : ""} title="Approve script and immediately launch parallel voice synthesis and visual candidate picking">✅ Approve Script</button>
+        <div class="btn-row" style="align-items:center;">
+          ${
+            edStatus === "done"
+              ? `<div style="display:flex;align-items:center;gap:10px;">
+                   <span class="badge badge-success" style="background:#16a34a;color:#fff;padding:6px 12px;border-radius:6px;font-size:12px;font-weight:600;">✅ Script Approved</span>
+                   <span class="muted" style="font-size:12px;">Proceed to Voice & Visual Prep in Card 4 below.</span>
+                 </div>`
+              : `<button class="btn btn-success" id="btnApprove" ${busy || edStatus !== "awaiting_approval" ? "disabled" : ""} title="Approve script and immediately launch parallel voice synthesis and visual candidate picking">✅ Approve Script</button>`
+          }
         </div>
       </div>
     `;
 
     const voiceStatus = stages.voice?.status || "pending";
     const timelineStatus = stages.timeline?.status || "pending";
+    const prepActive = busy || voiceStatus === "running" || timelineStatus === "running" || mediaStatus === "running";
     const mediaSummaryText = mediaSum
       ? `${mediaSum.auto_clips_count} auto-matched clip(s), ${mediaSum.auto_cards_count} card(s) across ${mediaSum.total_shots} shots`
       : `Media stage: ${mediaStatus}`;
@@ -328,7 +346,7 @@ export class DrawerManager {
         }
         <p class="muted" style="margin-top:0">${edStatus !== "done" ? "Approve script above to start parallel audio synthesis and visual candidate discovery." : escapeHtml(mediaSummaryText)}</p>
         ${
-          edStatus === "done" && !arts.has_picker_html
+          edStatus === "done" && !arts.has_picker_html && prepActive
             ? `<div class="prep-progress-banner" style="display:flex;align-items:center;gap:8px;padding:8px 12px;background:rgba(2,132,199,0.12);border:1px solid #0284c7;border-radius:6px;font-size:12px;color:#38bdf8;margin:8px 0 12px;">
                  <span>⏳ <strong>Parallel Prep in progress:</strong> Synthesizing voice audio & searching visual candidates...</span>
                </div>`
@@ -340,6 +358,8 @@ export class DrawerManager {
               ? `<button class="btn ${mediaStatus === "awaiting_approval" ? "btn-primary" : ""}" id="btnOpenPicker" ${busy ? "disabled" : ""}>🎨 Open Visual Picker & Render</button>
                  <button class="btn btn-sm" id="btnPrepareMediaForce" ${busy || gateClosed ? "disabled" : ""} title="${escapeHtml(gateClosed ? gate.reason : 'Re-scan online visual candidates')}">↻ Re-scan Visuals</button>
                  <button class="btn btn-sm" id="btnFinish" ${busy || gateClosed ? "disabled" : ""} title="${escapeHtml(gateClosed ? gate.reason : 'Skip manual picking and auto-render full broadcast')}">⚡ Auto-Finish (--finish)</button>`
+              : (edStatus === "done" && !prepActive)
+              ? `<button class="btn btn-primary" id="btnStartPrep" ${gateClosed ? "disabled" : ""} title="${escapeHtml(gateClosed ? gate.reason : 'Start parallel voice synthesis and visual candidate discovery')}">▶ Start Voice & Visual Prep</button>`
               : ""
           }
         </div>
@@ -423,10 +443,27 @@ export class DrawerManager {
       }
     });
     this.bodyEl.querySelector("#btnDraftAi")?.addEventListener("click", () => {
+      if (edStatus === "done") {
+        if (!confirm("A script is already approved for this run. Discard the approval and generate a brand-new AI draft?")) {
+          return;
+        }
+      }
       const autoApprove = Boolean(this.bodyEl.querySelector("#chkAutoApproveAi")?.checked);
       this.onAction("draft-ai", { auto_approve: autoApprove });
     });
+    this.bodyEl.querySelector("#btnDraftAiFresh")?.addEventListener("click", () => {
+      if (edStatus === "done") {
+        if (!confirm("A script is already approved for this run. Discard the approval and generate a brand-new AI draft?")) {
+          return;
+        }
+      }
+      const autoApprove = Boolean(this.bodyEl.querySelector("#chkAutoApproveAi")?.checked);
+      this.onAction("draft-ai", { auto_approve: autoApprove, fresh: true });
+    });
     this.bodyEl.querySelector("#btnApprove")?.addEventListener("click", () => this.onAction("approve", { auto_prepare: true }));
+    this.bodyEl.querySelector("#btnStartPrep")?.addEventListener("click", () => {
+      this.onAction("prepare-media", {});
+    });
     this.bodyEl.querySelector("#btnPrepareMediaForce")?.addEventListener("click", () => {
       if (confirm("Re-scan online visual candidates for all shots?")) {
         this.onAction("prepare-media", { force: true });

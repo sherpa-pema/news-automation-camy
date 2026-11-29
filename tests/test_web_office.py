@@ -180,7 +180,7 @@ def test_web_office_prepare_media_and_state_summary(tmp_path: Path, monkeypatch)
         return type("Job", (), {"job_id": f"{action}-1"})()
 
     import web_office.server as srv_mod
-    monkeypatch.setattr(srv_mod.OfficeJobManager, "start_job", lambda self, rd, act, args: fake_start_job(rd, act, args))
+    monkeypatch.setattr(srv_mod.OfficeJobManager, "start_job", lambda self, rd, act, args, *a, **kw: fake_start_job(rd, act, args))
 
     client = TestClient(app)
     res_prep = client.post("/api/runs/2026-11-12/prepare-media", json={"force": False})
@@ -213,7 +213,7 @@ def test_web_office_approve_auto_prepares_media(tmp_path: Path, monkeypatch) -> 
         return type("Job", (), {"job_id": f"{action}-1"})()
 
     import web_office.server as srv_mod
-    monkeypatch.setattr(srv_mod.OfficeJobManager, "start_job", lambda self, rd, act, args: fake_start_job(rd, act, args))
+    monkeypatch.setattr(srv_mod.OfficeJobManager, "start_job", lambda self, rd, act, args, *a, **kw: fake_start_job(rd, act, args))
     monkeypatch.setattr(srv_mod.EditorAgent, "approve", lambda self, m: [str(run_dir / "script" / "approval.json")])
 
     client = TestClient(app)
@@ -702,7 +702,7 @@ def test_web_office_scraper_categories_and_morning_dispatch(tmp_path: Path, monk
         started_jobs.append((run_date, action, args))
         return type("Job", (), {"job_id": f"{action}-1"})()
 
-    monkeypatch.setattr(srv_mod.OfficeJobManager, "start_job", lambda self, rd, act, args: fake_start_job(rd, act, args))
+    monkeypatch.setattr(srv_mod.OfficeJobManager, "start_job", lambda self, rd, act, args, *a, **kw: fake_start_job(rd, act, args))
 
     client = TestClient(app)
 
@@ -744,6 +744,12 @@ def test_web_office_scraper_categories_and_morning_dispatch(tmp_path: Path, monk
     assert d_res.status_code == 200
     _, _, args3 = started_jobs[-1]
     assert "--auto-approve" in args3
+
+    # 6. Draft AI with fresh=True forwards --fresh
+    d_res_fresh = client.post("/api/runs/2026-11-18/draft-ai", json={"fresh": True})
+    assert d_res_fresh.status_code == 200
+    _, _, args4 = started_jobs[-1]
+    assert "--fresh" in args4
 
 
 def test_atomic_pid_and_global_pipeline_lock(tmp_path: Path) -> None:
@@ -929,6 +935,137 @@ def test_web_office_categories_and_reset_run(tmp_path: Path) -> None:
     assert st_data2["manifest"]["stages"]["scraper"]["status"] == "pending"
     assert st_data2["category_display"] == "Business & Economics"
     assert st_data2["selected_categories"] == ["business_economics"]
+
+
+def test_office_job_manager_on_complete_callback(tmp_path: Path) -> None:
+    import asyncio
+    import sys
+    from web_office.runner import OfficeJobManager
+
+    job_mgr = OfficeJobManager(tmp_path)
+    completed_jobs = []
+
+    # 1. Successful job invokes on_complete callback
+    async def _run_success():
+        async def on_complete_cb(job):
+            completed_jobs.append(job)
+
+        job = await job_mgr.start_job(
+            "2026-11-12",
+            "test-success",
+            ["-c", "print('hello from job')"],
+            on_complete=on_complete_cb,
+        )
+        assert job.proc is not None
+        await job.proc.wait()
+        await asyncio.sleep(0.1)
+        assert len(completed_jobs) == 1
+        assert completed_jobs[0].status == "done"
+        assert completed_jobs[0].returncode == 0
+
+    asyncio.run(_run_success())
+
+    # 2. Failed job does NOT invoke on_complete
+    failed_callbacks = []
+
+    async def _run_fail():
+        async def on_fail_cb(job):
+            failed_callbacks.append(job)
+
+        job = await job_mgr.start_job(
+            "2026-11-12",
+            "test-fail",
+            ["-c", "import sys; sys.exit(1)"],
+            on_complete=on_fail_cb,
+        )
+        assert job.proc is not None
+        await job.proc.wait()
+        await asyncio.sleep(0.1)
+        assert len(failed_callbacks) == 0
+        assert job.status == "failed"
+        assert job.returncode == 1
+
+    asyncio.run(_run_fail())
+
+    # 3. Callback exception is safely caught and does not crash runner
+    async def _run_exc():
+        async def on_exc_cb(job):
+            raise RuntimeError("callback exploded")
+
+        job = await job_mgr.start_job(
+            "2026-11-12",
+            "test-exc",
+            ["-c", "print('hello')"],
+            on_complete=on_exc_cb,
+        )
+        await job.proc.wait()
+        await asyncio.sleep(0.1)
+        assert job.status == "done"
+        assert any("callback exploded" in line for line in job.output_tail)
+
+    asyncio.run(_run_exc())
+
+
+def test_draft_ai_auto_approve_chains_prepare_media(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import web_office.server as srv_mod
+
+    (tmp_path / "config").mkdir(parents=True, exist_ok=True)
+    run_dir = _make_sample_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["stages"]["editor"]["status"] = "done"
+    manifest["stages"]["media"]["status"] = "pending"
+    manifest["stages"]["voice"]["status"] = "pending"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    app = create_app(repo_root=tmp_path)
+    started_jobs: list[tuple[str, str, list[str]]] = []
+
+    async def mock_start_job(self, run_date: str, action: str, args: list[str], on_complete=None):
+        started_jobs.append((run_date, action, args))
+        job = type("Job", (), {"job_id": f"{action}-1", "status": "done", "run_date": run_date, "action": action})()
+        if on_complete:
+            res = on_complete(job)
+            if asyncio.iscoroutine(res):
+                await res
+        return job
+
+    monkeypatch.setattr(srv_mod.OfficeJobManager, "start_job", mock_start_job)
+
+    client = TestClient(app)
+
+    # 1. Auto-approve triggers prepare-media when editor is done and media/voice are pending
+    res = client.post("/api/runs/2026-11-12/draft-ai", json={"auto_approve": True})
+    assert res.status_code == 200
+    assert res.json()["ok"] is True
+    assert len(started_jobs) == 2
+    assert started_jobs[0][1] == "draft-ai"
+    assert started_jobs[1][1] == "prepare-media"
+    assert "--prepare-media" in started_jobs[1][2]
+    assert started_jobs[1][0] == "2026-11-12"
+
+    # 2. When editor is awaiting_approval (not done), prepare-media is NOT chained
+    started_jobs.clear()
+    manifest["stages"]["editor"]["status"] = "awaiting_approval"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    res2 = client.post("/api/runs/2026-11-12/draft-ai", json={"auto_approve": True})
+    assert res2.status_code == 200
+    assert len(started_jobs) == 1
+    assert started_jobs[0][1] == "draft-ai"
+
+    # 3. When picker.html already exists, prepare-media is NOT re-triggered
+    started_jobs.clear()
+    manifest["stages"]["editor"]["status"] = "done"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    picker_dir = run_dir / "media" / "review"
+    picker_dir.mkdir(parents=True, exist_ok=True)
+    (picker_dir / "picker.html").write_text("<html></html>", encoding="utf-8")
+    res3 = client.post("/api/runs/2026-11-12/draft-ai", json={"auto_approve": True})
+    assert res3.status_code == 200
+    assert len(started_jobs) == 1
+    assert started_jobs[0][1] == "draft-ai"
+
 
 
 
