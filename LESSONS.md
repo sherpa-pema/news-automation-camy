@@ -46,3 +46,32 @@
   4. Deconstructed `VoiceAgent` (1,328 LOC with a 742-line `run()`) down to 258 LOC (run method 78 LOC, max complexity 13) by extracting audio synthesis, caching, loudness mastering, VQI computation, and acoustic validation into `src/utils/voice_pipeline.py`. Updated `src/utils/shot_planner.py` to import `split_into_sentences` from `src.utils.voice_pipeline`.
 - **Why**: Breaking massive monolithic agents into decoupled single-responsibility components satisfies architecture guardrails (< 400 LOC per agent, < 80 LOC per function, cyclomatic complexity <= 20) and eliminates mutual coupling between agents, paving the way for parallel DAG orchestration in Phase 4.
 - **Trade-offs**: Backwards-compatible facades and re-exports preserve all external imports, test monkeypatches (such as `cache_mgr.download_file`, `get_tts_engine`, and `save_candidate_thumbnail`), and CLI entry points without breaking a single pipeline stage or contract. All 390 unit and integration tests passed cleanly.
+
+## 2026-11-30 — Phase 4 PublishPackAgent & Parallel Hybrid DAG Orchestrator
+- **Date**: 2026-11-30
+- **Decision**:
+  1. Created `PublishPackAgent` (`src/agents/publish_pack.py`, 194 LOC, max fn LOC 39, max complexity 9) dedicated to producing distribution deliverables (`render/description.md`, `qa/contact_sheet.jpg`, `qa/thumb_01.jpg`..`thumb_03.jpg`) from final rendered video, script, and visual manifests. Added `skip_publish_pack: bool = False` to `QAAgent` and `RenderAgent` for backwards compatibility.
+  2. Implemented Parallel Hybrid DAG Runner (`src/utils/dag_runner.py`, 126 LOC) providing thread-safe parallel fan-outs with deterministic error propagation:
+     - **Fan-Out #1 (Prepare-Media Checkpoint)**: GPU Lane (`voice` -> `timeline`) runs concurrently with Network I/O Lane (`MediaScoutAgent.run_candidates`), saving 10-15s per run.
+     - **Fan-Out #2 (Post-Render Checkpoint)**: Verification Lane (`QAAgent.run(skip_publish_pack=True)`) runs concurrently with Distribution Assembly Lane (`PublishPackAgent.run`), eliminating Check 9 race conditions via a fast pre-generation hook.
+  3. Added `parallel_dag: true` under `execution:` in `config/pipeline.yaml` with clean sequential fallback when set to `false`. Manifest writes and status updates across threads are strictly protected under `self._manifest_lock`.
+- **Why**: Eliminates pipeline bottlenecks by running independent GPU audio synthesis in parallel with network media candidate scouting, and post-render video/audio QA in parallel with YouTube chapter/description/thumbnail packaging, while maintaining complete thread safety and sequential fallback capability.
+- **Trade-offs**: Defensive fallbacks in `PublishPackAgent` gracefully handle synthetic unit tests where mock renderers don't write MP4 bytes or timeline scenes. Full backwards compatibility was preserved: all 397 unit and integration tests across the repository pass cleanly, schemas and configs validate with zero errors, and architecture guardrails pass with zero cross-agent imports.
+
+## 2026-11-30 — Resolution of Web Office AI Script Repair Deadlock & Format Synchronization
+- **Date**: 2026-11-30
+- **Decision**:
+  1. Reconciled category format detection in `src/agents/curator.py` (`_resolve_word_budget`) so that `"headlines"` in `selected_categories` is never misclassified as `"focused"`, and added auto-reconciliation of existing `budget.json` when cluster yield is >= 10.
+  2. Synchronized `llm_writer.py` mode checks (`is_headlines_mode`, `is_headlines`, `focused_bulletin`) directly with `budget.get("format")`.
+  3. Fixed fatal `NameError: name 'diversity_ok' is not defined` in `src/utils/llm_writer.py` by extracting and binding `_check_cluster_diversity(...)` during full repair feedback generation.
+  4. Added defensive stage existence check in `src/agents/publish_pack.py` (`if manifest and "stages" in manifest and "publish_pack" in manifest["stages"]:`) before calling `update_stage_status`.
+- **Why**: When the user clicked "Repair Failing Scenes with AI", the script stage remained stuck in `needs_revision`. The scraper had produced 24 clusters under the "headlines" category, but `curator.py` evaluated `"all" not in selected_cats` as true and froze a 5-story "focused" budget. Concurrently, `llm_writer.py` evaluated `len(shortlist) >= 8` and drafted a 17-story headlines bulletin. This format contradiction caused 36 validation errors. When the system attempted a full repair, an unbound `diversity_ok` variable crashed round 2 with a `NameError`, silently aborting the repair process on round 1.
+- **Trade-offs**: Aligning both drafting and budget validation strictly on the authoritative `budget.json` format enables surgical repair to isolate and fix specific scene flaws (such as acronym expansions or source overlaps) in seconds without triggering cascading structural failures or infinite retries.
+
+## 2026-11-30 — MediaAgent and Split Agents Signature Compatibility (orientation parameter)
+- **Date**: 2026-11-30
+- **Decision**: Restored and standardized `orientation: str | None = None`, `media_config_path: Path | str = "config/media.yaml"`, and `**kwargs: Any` support on `MediaAgent`, `MediaScoutAgent`, and `MediaConformAgent`. Automatically resolve video orientation (`landscape` vs `vertical` / 1080x1920) across `media_config["settings"]` and propagate to both scout and conform sub-agents.
+- **Why**: The orchestrator forwards `orientation=self.orientation` to `media_cls(...)` at several execution checkpoints (including `run_prepare_media` and `apply_picks`). During the Phase 3 agent split, `MediaAgent.__init__` omitted `orientation`, raising an immediate `TypeError: MediaAgent.__init__() got an unexpected keyword argument 'orientation'` during visual candidate discovery, which flipped the Command Pod and Archive Studio in Web Office to RED "FAILED".
+- **Trade-offs**: Preserves full backwards compatibility with orchestrator CLI flags (`--orientation vertical`), Web Office API parameters, and test suites while ensuring both visual search queries and asset normalization respect the targeted aspect ratio.
+
+

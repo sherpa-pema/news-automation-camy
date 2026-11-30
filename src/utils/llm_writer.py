@@ -345,12 +345,14 @@ def _build_surgical_repair_prompt(
         for a in c.get("articles", []):
             url_to_cluster[a.get("url", "")] = c
 
-    is_headlines_mode = (
-        budget.get("format") == "headlines"
-        or budget.get("scene_targets", {}).get("story", {}).get("max_words", 60) <= 28
-        or len(shortlist) >= 10
-        or len(scenes) >= 9
-    )
+    if budget.get("format") in ("focused", "headlines"):
+        is_headlines_mode = (budget.get("format") == "headlines")
+    else:
+        is_headlines_mode = (
+            budget.get("scene_targets", {}).get("story", {}).get("max_words", 60) <= 28
+            or len(shortlist) >= 10
+            or len(scenes) >= 9
+        )
     narration_rule = (
         "- SINGLE-LINE HEADLINES ONLY: Story scene narration MUST be strictly ONE single sentence (10 to 25 words)."
         if is_headlines_mode
@@ -649,6 +651,27 @@ def _apply_deterministic_pre_patches(
     return patched
 
 
+def _check_cluster_diversity(scenes_list: list[dict[str, Any]], shortlist: list[dict[str, Any]]) -> bool:
+    """Verifies that each story scene originates from a distinct shortlisted cluster."""
+    story_scenes = [sc for sc in scenes_list if sc.get("type", "story") == "story" and sc.get("id") not in ("intro", "outro")]
+    story_count = len(story_scenes)
+    if len(shortlist) >= 5 and story_count >= 2:
+        url_to_cid = {
+            a.get("url", ""): c.get("cluster_id")
+            for c in shortlist
+            for a in c.get("articles", [])
+            if isinstance(a, dict)
+        }
+        story_cids: list[str] = []
+        for sc in story_scenes:
+            cid = next((url_to_cid[u] for u in sc.get("source_urls", []) if u in url_to_cid), None)
+            if cid:
+                story_cids.append(cid)
+        if len(story_cids) == story_count and len(set(story_cids)) < story_count:
+            return False
+    return True
+
+
 def _assess_surgical_repair(
     current_draft_obj: dict[str, Any],
     rep: dict[str, Any],
@@ -682,7 +705,10 @@ def _assess_surgical_repair(
         ]
         min_dur = float(dur_range[0])
         max_dur = float(dur_range[1])
-        is_headlines = not (0 < len(shortlist) < 8)
+        if budget.get("format") in ("focused", "headlines"):
+            is_headlines = (budget.get("format") == "headlines")
+        else:
+            is_headlines = not (0 < len(shortlist) < 8)
         if is_headlines and len(scenes_list) < 20:
             min_dur = min_dur * (len(scenes_list) / 20.0)
         total_est_dur = float((rep.get("metrics") or {}).get("total_est_duration_sec", 0.0))
@@ -711,23 +737,7 @@ def _assess_surgical_repair(
                 for idx in failing_indices
             ]
 
-    diversity_ok = True
-    story_count = sum(1 for sc in scenes_list if sc.get("type", "story") == "story" and sc.get("id") not in ("intro", "outro"))
-    if len(shortlist) >= 5 and story_count >= 2:
-        url_to_cid = {
-            a.get("url", ""): c.get("cluster_id")
-            for c in shortlist
-            for a in c.get("articles", [])
-            if isinstance(a, dict)
-        }
-        story_cids: list[str] = []
-        for sc in scenes_list:
-            if sc.get("type", "story") == "story" and sc.get("id") not in ("intro", "outro"):
-                cid = next((url_to_cid[u] for u in sc.get("source_urls", []) if u in url_to_cid), None)
-                if cid:
-                    story_cids.append(cid)
-        if len(story_cids) == story_count and len(set(story_cids)) < story_count:
-            diversity_ok = False
+    diversity_ok = _check_cluster_diversity(scenes_list, shortlist)
 
     can_surgical = (
         len(scenes_list) >= 3
@@ -1194,7 +1204,10 @@ def generate_and_validate_draft(
     editor_agent = EditorAgent(rdir, editor_mode="llm_writer")
     shortlist = _load_json_if_exists(script_dir / "shortlist.json", [])
     budget = _load_json_if_exists(script_dir / "budget.json", {})
-    focused_bulletin = 0 < len(shortlist) < 8
+    if budget.get("format") in ("focused", "headlines"):
+        focused_bulletin = (budget.get("format") == "focused")
+    else:
+        focused_bulletin = 0 < len(shortlist) < 8
     brief_text = (
         _EXCLUDED_SECTIONS_RE.sub("", raw_brief_text).strip()
         if focused_bulletin
@@ -1524,6 +1537,7 @@ def generate_and_validate_draft(
                 "",
                 "For any 'Verbatim 8-word overlap' error, rewrite that entire sentence using completely different phrasing and word order.",
             ]
+            diversity_ok = _check_cluster_diversity(scenes_list, shortlist)
             if not diversity_ok:
                 feedback_parts.append("IMPORTANT: Ensure all story scenes come from DISTINCT shortlisted clusters.")
             if any("sensitive is false" in e.lower() for e in last_errors):

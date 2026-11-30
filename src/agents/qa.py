@@ -177,7 +177,7 @@ class QAAgent(BaseAgent):
         stage_meta["metrics"]["warnings_count"] = len(warnings)
         stage_meta["metrics"]["redo_stage"] = redo_stage
 
-    def run(self, manifest: dict[str, Any] | None = None) -> list[str]:
+    def run(self, manifest: dict[str, Any] | None = None, skip_publish_pack: bool = False) -> list[str]:
         """Runs the deterministic QA check battery on final video and outputs qa_report.json."""
         self.logger.info(f"Starting QA Agent run in: {self.run_dir}")
         if manifest is None:
@@ -201,10 +201,12 @@ class QAAgent(BaseAgent):
             qa_config=self.config,
         )
 
-        # Contact sheet & thumbnail candidate generation
-        contact_sheet_path = qa_dir / "contact_sheet.jpg"
-        self._generate_contact_sheet(final_mp4, tl_scenes, contact_sheet_path)
-        thumb_candidates = self._generate_thumbnail_candidates(final_mp4, tl_scenes, qa_dir)
+        # Contact sheet & thumbnail candidate generation (optional when handled by PublishPackAgent)
+        thumb_candidates: list[str] = []
+        if not skip_publish_pack:
+            contact_sheet_path = qa_dir / "contact_sheet.jpg"
+            self._generate_contact_sheet(final_mp4, tl_scenes, contact_sheet_path)
+            thumb_candidates = self._generate_thumbnail_candidates(final_mp4, tl_scenes, qa_dir)
 
         # Persist report artifacts
         self._write_qa_reports(qa_report, qa_dir)
@@ -214,11 +216,12 @@ class QAAgent(BaseAgent):
 
         outputs = [
             "qa/qa_report.json",
-            "qa/contact_sheet.jpg",
             "qa/storyboard.html",
             "qa_report.json",
         ]
-        outputs.extend(thumb_candidates)
+        if not skip_publish_pack:
+            outputs.append("qa/contact_sheet.jpg")
+            outputs.extend(thumb_candidates)
 
         # Update manifest metrics
         overall_passed = bool(qa_report.get("passed", False))

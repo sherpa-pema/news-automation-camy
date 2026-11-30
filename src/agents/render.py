@@ -480,6 +480,7 @@ class RenderAgent(BaseAgent):
         manifest: dict[str, Any] | None = None,
         preview: bool = False,
         only_scene: str | None = None,
+        skip_publish_pack: bool = False,
     ) -> list[str]:
         """Renders final MP4 video and publish pack."""
         self.logger.info(f"Starting Render Agent run in: {self.run_dir} (preview={preview}, only_scene={only_scene})")
@@ -758,16 +759,17 @@ class RenderAgent(BaseAgent):
         except Exception:
             shutil.copy2(final_mp4_path, root_final)
 
-        # Step 4: Generate publish pack description.md
+        # Step 4: Generate publish pack description.md (optional when handled by PublishPackAgent)
         desc_path = render_dir / "description.md"
-        self._generate_description_markdown(
-            script_data=script_data,
-            media_data=media_data,
-            timeline_data=timeline_data,
-            output_path=desc_path,
-            manifest=manifest,
-            render_plan=plan_data,
-        )
+        if not skip_publish_pack:
+            self._generate_description_markdown(
+                script_data=script_data,
+                media_data=media_data,
+                timeline_data=timeline_data,
+                output_path=desc_path,
+                manifest=manifest,
+                render_plan=plan_data,
+            )
 
         t_total = time.perf_counter() - t_start
         total_audio_dur = float(timeline_data.get("duration_sec", 1.0))
@@ -780,9 +782,10 @@ class RenderAgent(BaseAgent):
 
         outputs = [
             f"render/{final_mp4_name}",
-            "render/description.md",
             final_mp4_name,
         ]
+        if not skip_publish_pack:
+            outputs.insert(1, "render/description.md")
         shorts_path = render_dir / "shorts_caption.txt"
         if shorts_path.exists():
             outputs.append("render/shorts_caption.txt")

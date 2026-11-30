@@ -177,16 +177,48 @@ class CuratorAgent(BaseAgent):
         budget_details: dict[str, Any] | None,
     ) -> tuple[dict[str, Any], float, str, str]:
         budget_path = self.script_dir / "budget.json"
-        mode = manifest.get("format") or manifest.get("mode") or ("focused" if (selected_cats and "all" not in selected_cats) or len(shortlist) < 10 else "headlines")
+        forced_format = manifest.get("format") or manifest.get("mode")
+        if forced_format in ("headlines", "focused"):
+            mode = forced_format
+        elif selected_cats and "all" not in selected_cats and "headlines" not in selected_cats:
+            mode = "focused"
+        elif len(shortlist) < 10:
+            mode = "focused"
+        else:
+            mode = "headlines"
 
         if budget_path.exists():
             frozen = json.loads(budget_path.read_text(encoding="utf-8"))
             wps, sps = float(frozen["words_per_second"]), float(frozen.get("syllables_per_second", 3.3))
-            budget = compute_word_budget(wps, sps=sps, format=frozen.get("format", mode), cluster_count=len(shortlist))
+            saved_mode = forced_format or frozen.get("format") or mode
+            # Reconcile if frozen format contradicts manifest category configuration
+            if not forced_format and frozen.get("format") == "focused" and not (selected_cats and "all" not in selected_cats and "headlines" not in selected_cats) and len(shortlist) >= 10:
+                saved_mode = "headlines"
+
+            if saved_mode != frozen.get("format"):
+                comma_pause = float(frozen.get("comma_pause_sec", 0.25))
+                period_pause = float(frozen.get("period_pause_sec", 0.55))
+                budget = compute_word_budget(wps, sps=sps, comma_pause_sec=comma_pause, period_pause_sec=period_pause, format=saved_mode, cluster_count=len(shortlist))
+                payload = {
+                    "words_per_second": wps,
+                    "syllables_per_second": sps,
+                    "comma_pause_sec": comma_pause,
+                    "period_pause_sec": period_pause,
+                    "source": frozen.get("source"),
+                    "source_file": frozen.get("source_file"),
+                    "calculation": frozen.get("calculation"),
+                    "format": saved_mode,
+                    **{k: v for k, v in budget.items() if k not in ("words_per_second", "syllables_per_second", "comma_pause_sec", "period_pause_sec")},
+                }
+                budget_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+                return budget, wps, frozen.get("calculation", f"Reconciled budget: {wps:.2f} wps"), saved_mode
+
+            budget = compute_word_budget(wps, sps=sps, format=saved_mode, cluster_count=len(shortlist))
             for k, v in frozen.items():
                 if k not in ("words_per_second", "syllables_per_second"):
                     budget[k] = v
-            return budget, wps, frozen.get("calculation", f"Frozen budget: {wps:.2f} wps"), mode
+            budget["format"] = saved_mode
+            return budget, wps, frozen.get("calculation", f"Frozen budget: {wps:.2f} wps"), saved_mode
 
         details = budget_details or calculate_words_per_second_details(self.run_dir.parent)
         wps, sps = float(details["words_per_second"]), float(details.get("syllables_per_second", 3.3))

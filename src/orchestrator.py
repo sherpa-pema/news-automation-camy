@@ -18,6 +18,11 @@ from src.agents.timeline import TimelineAgent
 from src.agents.motion import MotionAgent
 from src.agents.render import RenderAgent
 from src.agents.qa import QAAgent
+from src.agents.publish_pack import PublishPackAgent
+from src.utils.dag_runner import (
+    run_parallel_prep_media,
+    run_parallel_qa_and_publish,
+)
 from src.utils.daily_ops import (
     get_kathmandu_today,
     get_next_action_text,
@@ -74,6 +79,7 @@ AGENT_REGISTRY: dict[str, type[BaseAgent]] = {
     "motion": MotionAgent,
     "render": RenderAgent,
     "qa": QAAgent,
+    "publish_pack": PublishPackAgent,
 }
 
 
@@ -153,6 +159,12 @@ class Orchestrator:
     def _default_run_kind(self) -> str:
         rk = self.pipeline_config.get("execution", {}).get("default_run_kind")
         return str(rk) if rk in ("test", "production") else "test"
+
+    @property
+    def is_parallel_dag_enabled(self) -> bool:
+        """Returns True if parallel hybrid DAG execution is enabled in configuration."""
+        exec_cfg = self.pipeline_config.get("execution", {})
+        return bool(exec_cfg.get("parallel_dag", True))
 
     def initialize_run(self) -> dict[str, Any]:
         """Creates the run directory and initial manifest if not already existing."""
@@ -567,6 +579,182 @@ class Orchestrator:
 
         return False
 
+    def _execute_fanout_prep(
+        self,
+        manifest: dict[str, Any],
+        candidates_k: int = 6,
+        force: bool = False,
+    ) -> tuple[bool, str | None, str | None, Any]:
+        """Executes Fan-Out #1: voice -> timeline in parallel with media candidates discovery."""
+        def _exec_audio() -> tuple[bool, str | None, str | None]:
+            for st_id in ("voice", "timeline"):
+                if not self.execute_stage(st_id, manifest, force=force):
+                    err_msg = manifest["stages"][st_id].get("error_message") or f"Stage '{st_id}' failed"
+                    return False, st_id, err_msg
+            return True, None, None
+
+        def _exec_scout() -> tuple[bool, Any, str | None]:
+            with self._manifest_lock:
+                update_stage_status(manifest, "media", "running")
+                save_manifest(manifest, self.manifest_path)
+            emit_office_event(
+                self.run_dir,
+                "stage_status",
+                stage="media",
+                status="running",
+                message="Discovering visual candidates for picker...",
+            )
+            try:
+                media_cls = AGENT_REGISTRY.get("media", MediaAgent)
+                agent = media_cls(
+                    self.run_dir,
+                    config=self.pipeline_config,
+                    allow_fixture=self.allow_fixture,
+                    auto=False,
+                    orientation=self.orientation,
+                )
+                c_data = agent.run_candidates(candidates_k=candidates_k)
+                return True, c_data, None
+            except Exception as exc:
+                with self._manifest_lock:
+                    update_stage_status(manifest, "media", "failed", error_message=str(exc))
+                    save_manifest(manifest, self.manifest_path)
+                emit_office_event(
+                    self.run_dir,
+                    "stage_status",
+                    stage="media",
+                    status="failed",
+                    message=str(exc),
+                )
+                return False, None, str(exc)
+
+        return run_parallel_prep_media(
+            execute_audio_fn=_exec_audio,
+            execute_scout_fn=_exec_scout,
+            parallel_enabled=self.is_parallel_dag_enabled,
+        )
+
+    def _execute_fanout_finish(
+        self,
+        manifest: dict[str, Any],
+        force: bool = False,
+    ) -> tuple[bool, str | None, str | None]:
+        """Executes Fan-Out #2: QA verification in parallel with Publish Pack assembly."""
+        def _pre_gen_description() -> None:
+            pub_cls = AGENT_REGISTRY.get("publish_pack", PublishPackAgent)
+            agent = pub_cls(self.run_dir, config=self.pipeline_config)
+            if hasattr(agent, "run_description"):
+                agent.run_description(manifest)
+
+        def _exec_qa() -> tuple[bool, list[str], str | None]:
+            try:
+                with self._manifest_lock:
+                    update_stage_status(manifest, "qa", "running")
+                    save_manifest(manifest, self.manifest_path)
+                emit_office_event(
+                    self.run_dir,
+                    "stage_status",
+                    stage="qa",
+                    status="running",
+                    message="Running QA verification...",
+                )
+                qa_cls = AGENT_REGISTRY.get("qa", QAAgent)
+                agent = qa_cls(self.run_dir, config=self.pipeline_config)
+                skip_pack = self.is_parallel_dag_enabled
+                try:
+                    output_files = agent.run(manifest, skip_publish_pack=skip_pack, save_manifest_to_disk=False)
+                except TypeError:
+                    try:
+                        output_files = agent.run(manifest, skip_publish_pack=skip_pack)
+                    except TypeError:
+                        try:
+                            output_files = agent.run(manifest, save_manifest_to_disk=False)
+                        except TypeError:
+                            output_files = agent.run(manifest)
+
+                is_valid, validation_err = agent.validate(output_files)
+                if not is_valid:
+                    raise ValueError(f"Contract validation failed: {validation_err}")
+
+                with self._manifest_lock:
+                    update_stage_status(
+                        manifest,
+                        "qa",
+                        "done",
+                        output_files=output_files,
+                        metrics=getattr(agent, "last_metrics", None),
+                    )
+                    save_manifest(manifest, self.manifest_path)
+                    write_status_md(self.run_dir, manifest)
+                emit_office_event(
+                    self.run_dir,
+                    "stage_status",
+                    stage="qa",
+                    status="done",
+                    message="Completed qa",
+                )
+                return True, output_files, None
+            except Exception as exc:
+                err_msg = str(exc)
+                with self._manifest_lock:
+                    update_stage_status(manifest, "qa", "failed", error_message=err_msg)
+                    save_manifest(manifest, self.manifest_path)
+                    write_status_md(self.run_dir, manifest)
+                emit_office_event(
+                    self.run_dir,
+                    "stage_status",
+                    stage="qa",
+                    status="failed",
+                    message=err_msg,
+                )
+                emit_office_event(
+                    self.run_dir,
+                    "packet_handoff",
+                    stage="qa",
+                    from_station="qa",
+                    to_station="orchestrator",
+                    artifact="qa/qa_report.json",
+                    label="redo_stage",
+                    status="alert",
+                )
+                return False, [], err_msg
+
+        def _exec_publish_pack() -> tuple[bool, list[str], str | None]:
+            try:
+                pub_cls = AGENT_REGISTRY.get("publish_pack", PublishPackAgent)
+                agent = pub_cls(self.run_dir, config=self.pipeline_config)
+                outs = agent.run(manifest)
+                is_valid, validation_err = agent.validate(outs)
+                if not is_valid:
+                    raise ValueError(f"PublishPack contract validation failed: {validation_err}")
+                with self._manifest_lock:
+                    if "publish_pack" in manifest.get("stages", {}):
+                        update_stage_status(
+                            manifest,
+                            "publish_pack",
+                            "done",
+                            output_files=outs,
+                            metrics=getattr(agent, "last_metrics", None),
+                        )
+                    elif "qa" in manifest.get("stages", {}):
+                        current_qa_outs = manifest["stages"]["qa"].get("output_files", [])
+                        manifest["stages"]["qa"]["output_files"] = list(dict.fromkeys(current_qa_outs + outs))
+                    save_manifest(manifest, self.manifest_path)
+                    write_status_md(self.run_dir, manifest)
+                return True, outs, None
+            except Exception as exc:
+                err_msg = str(exc)
+                self.logger.error(f"[DAG] Publish pack failed: {err_msg}")
+                return False, [], err_msg
+
+        success, failed_st, err_msg, qa_outs, pub_outs = run_parallel_qa_and_publish(
+            execute_qa_fn=_exec_qa,
+            execute_publish_fn=_exec_publish_pack,
+            pre_description_fn=_pre_gen_description,
+            parallel_enabled=self.is_parallel_dag_enabled,
+        )
+        return success, failed_st, err_msg
+
     def run_pipeline(self, only_stage: str | None = None) -> bool:
         """Executes the pipeline (full DAG or a single isolated stage if only_stage is specified)."""
         manifest = self.initialize_run()
@@ -601,10 +789,16 @@ class Orchestrator:
 
                 self.logger.info(f"Starting full pipeline execution for {self.run_date}")
 
-                for st_id in ("scraper", "editor", "voice", "timeline", "media", "motion", "render", "qa"):
+                for st_id in ("scraper", "editor", "voice", "timeline", "media", "motion", "render"):
                     if not self.execute_stage(st_id, manifest):
                         self._mark_run_failed(manifest, f"{st_id.capitalize()} stage failed")
                         return False
+
+                ok_finish, failed_finish_st, err_finish = self._execute_fanout_finish(manifest, force=False)
+                if not ok_finish:
+                    failed_name = (failed_finish_st or "qa").capitalize()
+                    self._mark_run_failed(manifest, f"{failed_name} stage failed: {err_finish}")
+                    return False
 
                 reconcile_manifest_status(manifest, run_dir=self.run_dir, active_process=False)
                 save_manifest(manifest, self.manifest_path)
@@ -860,7 +1054,7 @@ class Orchestrator:
                 manifest["status"] = "running"
                 self._save_manifest_locked(manifest)
 
-                for st_id in downstream_stages:
+                for st_id in ("voice", "timeline", "media", "motion", "render"):
                     if not self.execute_stage(st_id, manifest, force=force):
                         self._mark_run_failed(manifest, f"Finish stage '{st_id}' failed")
                         status_path = write_status_md(self.run_dir, manifest, active_process=False)
@@ -874,6 +1068,20 @@ class Orchestrator:
                             "reason": err_msg,
                             "status_path": str(status_path),
                         }
+
+                ok_finish, failed_finish_st, err_finish = self._execute_fanout_finish(manifest, force=force)
+                if not ok_finish:
+                    self._mark_run_failed(manifest, f"Finish stage '{failed_finish_st}' failed: {err_finish}")
+                    status_path = write_status_md(self.run_dir, manifest, active_process=False)
+                    return {
+                        "ok": False,
+                        "refused": False,
+                        "already_finished": False,
+                        "skipped": False,
+                        "failed_stage": failed_finish_st,
+                        "reason": err_finish,
+                        "status_path": str(status_path),
+                    }
 
                 reconcile_manifest_status(manifest, run_dir=self.run_dir, active_process=False)
                 self._save_manifest_locked(manifest, active_process=False)
@@ -999,90 +1207,25 @@ class Orchestrator:
                 label="script.json -> Archive Studio",
             )
 
-            import concurrent.futures
+            ok_prep, failed_prep_st, err_prep, candidates_data = self._execute_fanout_prep(
+                manifest=manifest,
+                candidates_k=candidates_k,
+                force=force,
+            )
 
-            audio_err_info: dict[str, Any] = {"failed_stage": None, "reason": None}
-
-            def _prep_audio() -> bool:
-                for st_id in ("voice", "timeline"):
-                    if not self.execute_stage(st_id, manifest, force=force):
-                        err_msg = manifest["stages"][st_id].get("error_message") or f"Stage '{st_id}' failed"
-                        audio_err_info["failed_stage"] = st_id
-                        audio_err_info["reason"] = err_msg
-                        return False
-                return True
-
-            visual_err_info: dict[str, Any] = {"reason": None}
-            candidates_holder: dict[str, Any] = {}
-
-            def _prep_visuals() -> bool:
-                with self._manifest_lock:
-                    update_stage_status(manifest, "media", "running")
-                    save_manifest(manifest, self.manifest_path)
-                emit_office_event(
-                    self.run_dir,
-                    "stage_status",
-                    stage="media",
-                    status="running",
-                    message="Discovering visual candidates for picker...",
-                )
-                try:
-                    media_cls = AGENT_REGISTRY.get("media", MediaAgent)
-                    agent = media_cls(
-                        self.run_dir,
-                        config=self.pipeline_config,
-                        allow_fixture=self.allow_fixture,
-                        auto=False,
-                        orientation=self.orientation,
-                    )
-                    c_data = agent.run_candidates(candidates_k=candidates_k)
-                    candidates_holder["data"] = c_data
-                    return True
-                except Exception as exc:
-                    visual_err_info["reason"] = str(exc)
-                    with self._manifest_lock:
-                        update_stage_status(manifest, "media", "failed", error_message=str(exc))
-                        save_manifest(manifest, self.manifest_path)
-                    emit_office_event(
-                        self.run_dir,
-                        "stage_status",
-                        stage="media",
-                        status="failed",
-                        message=str(exc),
-                    )
-                    return False
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                fut_visuals = executor.submit(_prep_visuals)
-                fut_audio = executor.submit(_prep_audio)
-
-                vis_ok = fut_visuals.result()
-                audio_ok = fut_audio.result()
-
-            if not audio_ok:
-                st_id = audio_err_info["failed_stage"]
-                self._mark_run_failed(manifest, f"Prepare-media stage '{st_id}' failed")
+            if not ok_prep:
+                self._mark_run_failed(manifest, f"Prepare-media stage '{failed_prep_st}' failed: {err_prep}")
                 status_path = write_status_md(self.run_dir, manifest, active_process=False)
                 return {
                     "ok": False,
                     "refused": False,
-                    "failed_stage": st_id,
-                    "reason": audio_err_info["reason"],
+                    "failed_stage": failed_prep_st or "media",
+                    "reason": err_prep,
                     "status_path": str(status_path),
                 }
 
-            if not vis_ok:
-                self._mark_run_failed(manifest, f"Media candidates discovery failed: {visual_err_info['reason']}")
-                status_path = write_status_md(self.run_dir, manifest, active_process=False)
-                return {
-                    "ok": False,
-                    "refused": False,
-                    "failed_stage": "media",
-                    "reason": visual_err_info["reason"],
-                    "status_path": str(status_path),
-                }
-
-            candidates_data = candidates_holder.get("data", {})
+            if not candidates_data or not isinstance(candidates_data, dict):
+                candidates_data = {}
 
             shots = candidates_data.get("shots", [])
             clips_cnt = sum(1 for sh in shots if sh.get("auto_pick_type") == "clip")
@@ -1273,7 +1416,7 @@ class Orchestrator:
                 label="media_manifest.json",
             )
 
-            for st_id in ("motion", "render", "qa"):
+            for st_id in ("motion", "render"):
                 if not self.execute_stage(st_id, manifest, force=True):
                     self._mark_run_failed(manifest, f"Post-picks stage '{st_id}' failed")
                     status_path = write_status_md(self.run_dir, manifest, active_process=False)
@@ -1285,6 +1428,18 @@ class Orchestrator:
                         "reason": err_msg,
                         "status_path": str(status_path),
                     }
+
+            ok_finish, failed_finish_st, err_finish = self._execute_fanout_finish(manifest, force=True)
+            if not ok_finish:
+                self._mark_run_failed(manifest, f"Post-picks stage '{failed_finish_st}' failed: {err_finish}")
+                status_path = write_status_md(self.run_dir, manifest, active_process=False)
+                return {
+                    "ok": False,
+                    "refused": False,
+                    "failed_stage": failed_finish_st,
+                    "reason": err_finish,
+                    "status_path": str(status_path),
+                }
 
             with self._manifest_lock:
                 reconcile_manifest_status(manifest, run_dir=self.run_dir, active_process=False)

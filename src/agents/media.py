@@ -49,25 +49,53 @@ class MediaAgent(BaseAgent):
         self,
         run_dir: Path | str,
         config: dict[str, Any] | None = None,
+        media_config_path: Path | str = "config/media.yaml",
         offline: bool = False,
         allow_fixture: bool = False,
         auto: bool = False,
         dry_run: bool = False,
+        orientation: str | None = None,
+        **kwargs: Any,
     ) -> None:
         super().__init__(run_dir, config)
+        self.media_config_path = Path(media_config_path)
         self.offline = offline
         self.allow_fixture = allow_fixture
         self.auto = auto
         self.dry_run = dry_run
+        self.orientation = orientation
 
-        self.scout = MediaScoutAgent(run_dir, config=config, offline=offline, allow_fixture=allow_fixture)
+        self.media_config = self._load_yaml(self.media_config_path)
+        resolved_orient = orientation
+        if not resolved_orient and self.config:
+            for stg in self.config.get("stages", []):
+                if isinstance(stg, dict) and stg.get("id") == "media" and stg.get("orientation"):
+                    resolved_orient = stg.get("orientation")
+                    break
+        if resolved_orient:
+            self.media_config.setdefault("settings", {})["orientation"] = resolved_orient
+            if resolved_orient == "vertical":
+                self.media_config["settings"]["resolution"] = [1080, 1920]
+            else:
+                self.media_config["settings"]["resolution"] = [1920, 1080]
+
+        self.scout = MediaScoutAgent(
+            run_dir,
+            config=config,
+            media_config=self.media_config,
+            offline=offline,
+            allow_fixture=allow_fixture,
+            orientation=resolved_orient,
+        )
         self.conform = MediaConformAgent(
             run_dir,
             config=config,
+            media_config=self.media_config,
             offline=offline,
             allow_fixture=allow_fixture,
             cache_mgr=self.scout.cache_mgr,
             selector=self.scout.selector,
+            orientation=resolved_orient,
         )
 
         # Backwards compatibility attributes for external test inspections

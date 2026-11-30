@@ -42,16 +42,40 @@ class MediaConformAgent(BaseAgent):
         self,
         run_dir: Path | str,
         config: dict[str, Any] | None = None,
+        media_config: dict[str, Any] | None = None,
         offline: bool = False,
         allow_fixture: bool = False,
         cache_mgr: MediaCacheManager | None = None,
         selector: MediaSelector | None = None,
+        orientation: str | None = None,
+        **kwargs: Any,
     ) -> None:
         super().__init__(run_dir, config)
         self.offline = offline
         self.allow_fixture = allow_fixture
-        self.media_config = self._load_media_config()
-        self.cache_mgr = cache_mgr or MediaCacheManager()
+        self.media_config = media_config if media_config is not None else self._load_media_config()
+        self.orientation = orientation
+        resolved_orient = orientation
+        if not resolved_orient and self.config:
+            for stg in self.config.get("stages", []):
+                if isinstance(stg, dict) and stg.get("id") == "media" and stg.get("orientation"):
+                    resolved_orient = stg.get("orientation")
+                    break
+        if resolved_orient:
+            self.media_config.setdefault("settings", {})["orientation"] = resolved_orient
+            if resolved_orient == "vertical":
+                self.media_config["settings"]["resolution"] = [1080, 1920]
+            else:
+                self.media_config["settings"]["resolution"] = [1920, 1080]
+
+        cache_dir = self.media_config.get("settings", {}).get("cache_dir", "data/media_cache")
+        user_agent = self.media_config.get("settings", {}).get("user_agent", "NepalNewsBot/1.0")
+        ttl_seconds = int(self.media_config.get("settings", {}).get("cache_ttl_hours", 24)) * 3600
+        self.cache_mgr = cache_mgr or MediaCacheManager(
+            cache_dir=cache_dir,
+            user_agent=user_agent,
+            ttl_seconds=ttl_seconds,
+        )
         self.selector = selector or MediaSelector(self.media_config, cache_mgr=self.cache_mgr, offline=self.offline)
         self.warnings: list[str] = []
 

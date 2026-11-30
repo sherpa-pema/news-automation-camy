@@ -3,6 +3,7 @@ execution:
   runs_dir: "data/runs"
   default_retries: 2
   allow_parallel: true
+  parallel_dag: true
   default_run_kind: "test"
   keep_runs: 14
 

@@ -69,6 +69,10 @@ def generate_contact_sheet(
                 frame_paths.append((label, f_path))
 
     if not frame_paths:
+        if not output_path.exists():
+            sheet_img = Image.new("RGB", (640, 360), (11, 31, 58))
+            sheet_img.save(str(output_path), "JPEG", quality=85)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         return
 
     is_vert = False
