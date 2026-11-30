@@ -1507,6 +1507,9 @@ def test_prepare_media_and_apply_picks_pre_render_workflow(tmp_path: Path, monke
     pipe_text = (cfg_dir / "pipeline.yaml").read_text(encoding="utf-8").replace(
         "C:/Users/Chungba Sherpa/OneDrive/NepalNewsBot/latest",
         (tmp_path / "mirror_latest").as_posix(),
+    ).replace(
+        "~/OneDrive/NepalNewsBot/latest",
+        (tmp_path / "mirror_latest").as_posix(),
     )
     (cfg_dir / "pipeline.yaml").write_text(pipe_text, encoding="utf-8")
 

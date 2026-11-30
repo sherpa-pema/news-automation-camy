@@ -21,19 +21,9 @@ from src.utils.approval_gate import (
 from src.utils.logging import setup_logger
 from src.utils.manifest import load_manifest, save_manifest
 from src.utils.office_events import emit_office_event
+from src.utils.publish_pack import format_chapter_time, generate_description_markdown
 
 logger = logging.getLogger("render")
-
-
-def format_chapter_time(sec: float) -> str:
-    """Formats seconds into YouTube chapter timestamp MM:SS or HH:MM:SS."""
-    total_s = int(round(sec))
-    s = total_s % 60
-    m = (total_s // 60) % 60
-    h = total_s // 3600
-    if h > 0:
-        return f"{h:02d}:{m:02d}:{s:02d}"
-    return f"{m:02d}:{s:02d}"
 
 
 _HAS_NVENC: bool | None = None
@@ -473,175 +463,17 @@ class RenderAgent(BaseAgent):
         render_plan: dict[str, Any] | None = None,
     ) -> None:
         """Generates publish pack render/description.md with chapters, sources, and credits."""
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        channel_name = self.channel_config.get("channel_name", "Nepal Daily Briefing")
-        run_kind = script_data.get("run_kind")
-        if not run_kind and manifest:
-            run_kind = manifest.get("run_kind")
-        if not run_kind:
-            m_path = self.run_dir / "manifest.json"
-            if m_path.exists():
-                try:
-                    run_kind = load_manifest(m_path).get("run_kind")
-                except Exception:
-                    pass
-        run_kind = run_kind or "production"
-        date_str = script_data.get("date", datetime.now().strftime("%Y-%m-%d"))
-
-        try:
-            dt = datetime.fromisoformat(date_str)
-            date_display = dt.strftime("%A, %B ") + str(dt.day) + dt.strftime(", %Y")
-        except Exception:
-            date_display = date_str
-
-        lines: list[str] = []
-
-        # 1. Test run banner if test run
-        if run_kind == "test":
-            lines.append("TEST RUN - DO NOT PUBLISH")
-            lines.append("")
-
-        # 2. Suggested Title
-        lines.append(f"# {channel_name} | {date_display}")
-        lines.append("")
-
-        # 3. YouTube Chapters
-        lines.append("## Chapters")
-        scenes = timeline_data.get("scenes", [])
-        script_scenes = {s["id"]: s for s in script_data.get("scenes", [])}
-
-        chapters: list[tuple[float, str]] = []
-        last_ch_time = -100.0
-
-        for sc in scenes:
-            sc_id = sc["id"]
-            sc_start = float(sc["start"])
-            sc_script = script_scenes.get(sc_id, {})
-            title = sc_script.get("headline", "")
-            if sc_id == "intro":
-                title = "Introduction"
-            elif sc_id == "outro":
-                title = "Summary & Credits"
-            elif not title:
-                title = f"Story {sc_id}"
-
-            min_ch_gap = 1.0 if (len(scenes) <= 4 or float(timeline_data.get("total_duration", 0.0)) < 30.0) else 10.0
-            if sc_id == "intro" or (sc_start - last_ch_time >= min_ch_gap):
-                chapters.append((sc_start, title))
-                last_ch_time = sc_start
-
-        # Ensure first is exactly 00:00
-        if not chapters or chapters[0][0] > 0.0:
-            chapters.insert(0, (0.0, "Introduction"))
-
-        for ch_start, ch_title in chapters:
-            lines.append(f"{format_chapter_time(ch_start)} - {ch_title}")
-        lines.append("")
-
-        # 4. News Sources (only for scenes actually present in timeline)
-        lines.append("## News Sources")
-        tl_scene_ids = {sc["id"] for sc in scenes}
-        for sc in script_data.get("scenes", []):
-            if sc.get("type") == "story":
-                if tl_scene_ids and sc.get("id") not in tl_scene_ids:
-                    continue
-                headline = sc.get("headline", "News Story")
-                sources = sc.get("sources") or sc.get("source") or []
-                src_label = ", ".join(sources) if isinstance(sources, list) else str(sources)
-                paren = f" ({src_label})" if src_label else ""
-                lines.append(f"- **{headline}**{paren}")
-                for u in sc.get("source_urls", []):
-                    lines.append(f"  - [{u}]({u})")
-        lines.append("")
-
-        # 5. Visual Credits (only for actually-used media)
-        lines.append("## Visual Credits")
-        shots = media_data.get("shots", [])
-
-        # Filter shots to only actually-used media files if render_plan is provided
-        used_file_names = set()
-        if render_plan:
-            for r_sc in render_plan.get("scenes", []):
-                if r_sc.get("media"):
-                    used_file_names.add(Path(r_sc["media"]).name)
-                for sh in r_sc.get("shots", []):
-                    if sh.get("file"):
-                        used_file_names.add(Path(sh["file"]).name)
-
-        if used_file_names:
-            shots = [
-                s for s in shots
-                if Path(s.get("file", "")).name in used_file_names
-                or Path(s.get("media_path", "")).name in used_file_names
-                or str(s.get("id")) in used_file_names
-            ]
-
-        cc_shots = [s for s in shots if s.get("attribution_required")]
-        if cc_shots:
-            seen_credits: set[tuple[str, str, str]] = set()
-            for s in cc_shots:
-                attr = s.get("attribution_text") or f"File by {s.get('author')} via {s.get('source')}"
-                lic = s.get("license", "CC")
-                lic_url = s.get("license_url", "")
-                pg_url = s.get("origin_url", "")
-                credit_key = (attr, lic, pg_url or "")
-                if credit_key in seen_credits:
-                    continue
-                seen_credits.add(credit_key)
-                lines.append(f"- **{attr}** ([{lic}]({lic_url})) - [Source Page]({pg_url})")
-
-        used_sources = {str(s.get("source", "")).lower().replace(" ", "_") for s in shots if s.get("source")}
-        if "pixabay" in used_sources:
-            lines.append("- Stock video and imagery courtesy of [Pixabay](https://pixabay.com).")
-        if "pexels" in used_sources:
-            lines.append("- Stock video and imagery courtesy of [Pexels](https://www.pexels.com).")
-        if "unsplash" in used_sources:
-            lines.append("- Photography courtesy of [Unsplash](https://unsplash.com).")
-        if "nasa" in used_sources:
-            lines.append("- Media and imagery courtesy of [NASA](https://images.nasa.gov).")
-        if "coverr" in used_sources:
-            lines.append("- Footage courtesy of [Coverr](https://coverr.co).")
-        if "openverse" in used_sources:
-            lines.append("- Open-licensed imagery sourced via [Openverse](https://openverse.org).")
-        if "internet_archive" in used_sources:
-            lines.append("- Historical and archive footage courtesy of [Internet Archive](https://archive.org).")
-        if "wikimedia_commons" in used_sources:
-            lines.append("- Media and imagery sourced via [Wikimedia Commons](https://commons.wikimedia.org).")
-        if "user-provided" in used_sources or "local_library" in used_sources:
-            lines.append("- Field footage and photography provided directly by the production team.")
-        lines.append("")
-
-        # 6. Disclaimers & Disclosures
-        lines.append("## Disclaimers & Disclosures")
-        lines.append("- Narration audio was synthesized using an AI voice model.")
-        lines.append("- Stock and archive footage is illustrative.")
-        lines.append("- Script is AI-assisted and based on the linked reports.")
-        lines.append("")
-
-        output_path.write_text("\n".join(lines), encoding="utf-8")
-
-        # 7. Short-form caption block for 9:16 vertical runs
-        is_vertical = (
-            getattr(self, "orientation", None) == "vertical"
-            or (render_plan and render_plan.get("settings", {}).get("resolution") == [1080, 1920])
-            or (render_plan and render_plan.get("aspect_ratio") == "9:16")
+        generate_description_markdown(
+            script_data=script_data,
+            media_data=media_data,
+            timeline_data=timeline_data,
+            output_path=output_path,
+            channel_config=self.channel_config,
+            manifest=manifest,
+            render_plan=render_plan,
+            orientation=getattr(self, "orientation", None),
+            run_dir=self.run_dir,
         )
-        if is_vertical:
-            hook_line = ""
-            for sc in script_data.get("scenes", []):
-                if sc.get("type") == "story" and sc.get("headline"):
-                    hook_line = sc["headline"].strip()
-                    break
-            if not hook_line:
-                hook_line = script_data.get("scenes", [{}])[0].get("headline", "Today's Nepal News")
-
-            shorts_tags = [
-                "#NepalNews", "#Kathmandu", "#NepalUpdates", "#Shorts",
-                "#नेपालसमाचार", "#काठमाडौं", "#ताजासमाचार", "#नेपाल"
-            ]
-            shorts_content = f"{hook_line}\n\n{' '.join(shorts_tags)}\n"
-            shorts_path = output_path.parent / "shorts_caption.txt"
-            shorts_path.write_text(shorts_content, encoding="utf-8")
 
     def run(
         self,

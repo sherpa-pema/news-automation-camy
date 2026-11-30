@@ -258,7 +258,7 @@ class EditorAgent(BaseAgent):
             raw_selected_cats = [c.strip() for c in raw_selected_cats.split(",") if c.strip()]
         selected_cats_norm = [str(c).strip().lower() for c in raw_selected_cats if str(c).strip()]
         if selected_cats_norm and "all" not in selected_cats_norm and "headlines" not in selected_cats_norm:
-            from src.agents.scraper import CATEGORY_ALIAS_MAP
+            from src.utils.scraper_enrich import CATEGORY_ALIAS_MAP
 
             allowed_aliases: set[str] = set()
             for sel in selected_cats_norm:

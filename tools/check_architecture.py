@@ -13,10 +13,9 @@ from pathlib import Path
 import sys
 from typing import NamedTuple
 
-# Explicit temporary legacy allowlist of cross-agent imports scheduled for removal in Phases 2-3.
+# Explicit temporary legacy allowlist of cross-agent imports scheduled for removal in Phase 3.
 # Format: (importer_filename, target_module_name)
 LEGACY_CROSS_AGENT_ALLOWLIST: set[tuple[str, str]] = {
-    ("editor.py", "src.agents.scraper"),
     ("media.py", "src.agents.motion"),
     ("render.py", "src.agents.motion"),
 }
