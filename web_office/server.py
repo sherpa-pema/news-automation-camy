@@ -294,6 +294,31 @@ def _compute_run_items(runs_dir: Path) -> list[dict[str, Any]]:
     return run_items
 
 
+def _resolve_job_orientation(req_orientation: str | None, run_date: str) -> str:
+    if req_orientation:
+        return req_orientation
+    m_path = Path("data/runs") / run_date / "manifest.json"
+    if m_path.exists():
+        try:
+            with open(m_path, "r", encoding="utf-8") as f:
+                m_data = json.load(f)
+                if m_data.get("orientation"):
+                    return str(m_data["orientation"])
+        except Exception:
+            pass
+    p_cfg = Path("config/pipeline.yaml")
+    if p_cfg.exists():
+        try:
+            with open(p_cfg, "r", encoding="utf-8") as pf:
+                p_data = yaml.safe_load(pf) or {}
+                d_orient = p_data.get("execution", {}).get("default_orientation")
+                if d_orient:
+                    return str(d_orient)
+        except Exception:
+            pass
+    return "vertical"
+
+
 def create_app(repo_root: Path | None = None) -> FastAPI:
     root = (repo_root or REPO_ROOT).resolve()
     runs_dir = root / "data" / "runs"
@@ -755,8 +780,8 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
             args = ["run_daily.py", "--prepare-media", "--date", run_date]
             if body and body.force:
                 args.append("--force")
-            if body and body.orientation:
-                args.extend(["--orientation", body.orientation])
+            eff_orientation = _resolve_job_orientation(body.orientation if body else None, run_date)
+            args.extend(["--orientation", eff_orientation])
             try:
                 job = await job_manager.start_job(run_date, "prepare-media", args)
             except RuntimeError as exc:
@@ -771,8 +796,8 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
         args = ["run_daily.py", "--prepare-media", "--date", run_date]
         if body and body.force:
             args.append("--force")
-        if body and body.orientation:
-            args.extend(["--orientation", body.orientation])
+        eff_orientation = _resolve_job_orientation(body.orientation if body else None, run_date)
+        args.extend(["--orientation", eff_orientation])
         try:
             job = await job_manager.start_job(run_date, "prepare-media", args)
         except RuntimeError as exc:
@@ -785,8 +810,8 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
         args = ["run_daily.py", "--finish", "--date", run_date]
         if body.force:
             args.append("--force")
-        if body.orientation:
-            args.extend(["--orientation", body.orientation])
+        eff_orientation = _resolve_job_orientation(body.orientation, run_date)
+        args.extend(["--orientation", eff_orientation])
         try:
             job = await job_manager.start_job(run_date, "finish", args)
         except RuntimeError as exc:

@@ -5,6 +5,7 @@ execution:
   allow_parallel: true
   parallel_dag: true
   default_run_kind: "test"
+  default_orientation: "vertical"
   keep_runs: 14
 
 outputs:
@@ -112,8 +113,8 @@ stages:
     retries: 2
     timeout_seconds: 300
     fps: 30
-    orientation: "landscape"
-    resolution: [1920, 1080]
+    orientation: "vertical"
+    resolution: [1080, 1920]
     inputs:
       - "script/script.json"
       - "timeline.json"

@@ -74,4 +74,32 @@
 - **Why**: The orchestrator forwards `orientation=self.orientation` to `media_cls(...)` at several execution checkpoints (including `run_prepare_media` and `apply_picks`). During the Phase 3 agent split, `MediaAgent.__init__` omitted `orientation`, raising an immediate `TypeError: MediaAgent.__init__() got an unexpected keyword argument 'orientation'` during visual candidate discovery, which flipped the Command Pod and Archive Studio in Web Office to RED "FAILED".
 - **Trade-offs**: Preserves full backwards compatibility with orchestrator CLI flags (`--orientation vertical`), Web Office API parameters, and test suites while ensuring both visual search queries and asset normalization respect the targeted aspect ratio.
 
+## 2026-11-30 — Vertical Broadcast Frame Template Integration & 5-Layer FFmpeg Compositing
+- **Date**: 2026-11-30
+- **Decision**:
+  1. Built `src/utils/vertical_template.py` with `prepare_vertical_frame_overlay()`, `format_badge_date()`, `draw_date_badge()`, and `build_vertical_scene_stage()`. Created permanent 1080x1920 broadcast overlay `config/templates/vertical_frame_overlay.png` punching out Box 1 (upper widescreen slot: x=100, y=411, w=884, h=485) and Box 2 (anchor slot: x=351, y=989, w=380, h=373) to transparent alpha and blanking the hardcoded date strip to white.
+  2. Updated `config/style.yaml` with a red/white/dark palette (`#850205` deep red, `#AD0208` crimson, `#FFFFFF` white, `#111111` dark panel) and responsive `layout_rectangles_vertical`: lower-third positioned below Box 2 (y=1400..1530), caption band positioned at y=1560..1690 with >= 24px clearance (`caption_margin_v: 320`), and all featured cards (`stat_callout`, `quote_card`, `headline_split`, `title_card`, `outro_card`) fitted cleanly inside Box 1 (884x485).
+  3. Wired `MotionAgent` (`src/agents/motion.py`, `src/utils/overlay_plan.py`, `src/utils/motion_graphics.py`) to generate dynamic date badge overlays with script dates (e.g. "Dec 1") and populate `render_plan.json` with `vertical_template` metadata.
+  4. Switched vertical FFmpeg rendering in `RenderAgent` to a deterministic 5-layer compositing model:
+     - Layer 1: Base 1080x1920 dark canvas (`#111111`)
+     - Layer 2: Primary story shot(s) scaled-to-fill and cropped into Box 1 (884x485) with zoom camera motion
+     - Layer 3: Secondary content in Box 2 (380x373 anchor placeholder)
+     - Layer 4: Broadcast frame overlay composited on top masking both viewports with crisp white borders and red corner accents
+     - Layer 5: Dynamic date badge, headline lower-third, tags, and burned-in ASS subtitles on top
+  5. Added `template_hash` to `compute_scene_cache_key()` so any change to the template image file automatically invalidates and re-renders cached scene segments without manual intervention.
+- **Why**: Replaces generic vertical canvas rendering with a signature, branded broadcast news layout featuring dedicated widescreen story and anchor slots, dynamic date branding, and zero overlap or safe-zone clipping.
+- **Trade-offs**: Extracting `build_vertical_scene_stage` into `src/utils/vertical_template.py` preserved strict stage isolation, kept function complexity low, and avoided code duplication between preview (540x960) and full-res (1080x1920) rendering.
+
+## 2026-11-30 — System-Wide Default Orientation Propagation & Broadcaster Integration
+- **Date**: 2026-11-30
+- **Decision**:
+  1. Wired `nepali_broadcaster.png` into Box 2 (`x=351, y=989, w=380, h=373`) via `build_vertical_scene_stage()` in `src/utils/vertical_template.py`, scaling and cropping it to fit underneath the broadcast frame overlay. Included the broadcaster asset hash in `compute_template_hash()` for cache invalidation.
+  2. Established `default_orientation: "vertical"` under `execution:` in `config/pipeline.yaml`. Updated `run_daily.py`, `src/orchestrator.py`, and `web_office/server.py` (`_resolve_job_orientation`) so that when `--orientation` is omitted, the pipeline defaults to vertical 1080x1920 across both CLI and Web Office triggers.
+  3. Added `force_downstream` in `Orchestrator.run_finish()` when orientation has switched from landscape to vertical (or vice versa), guaranteeing that downstream visual stages (`motion`, `render`, `qa`) re-execute and re-render without manual cache purging.
+  4. Hardened Windows file/directory replacement in `src/utils/manifest.py` (retry loop with fallback) and `src/utils/daily_ops.py` (avoiding fragile `os.replace` on active directories in OneDrive).
+- **Why**: Prevented runs launched from Web Office or shortcuts from silently falling back to the legacy 16:9 landscape format, and rendered the authentic broadcaster image inside the designated anchor viewport.
+- **Trade-offs**: Retaining explicit `--orientation landscape` support preserves full backwards compatibility for landscape runs when explicitly requested.
+
+
+
 

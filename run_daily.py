@@ -208,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
     effective_orientation = args.orientation
     if not effective_orientation and args.aspect_ratio:
         effective_orientation = "vertical" if args.aspect_ratio == "9:16" else "landscape"
+    if not effective_orientation:
+        effective_orientation = exec_cfg.get("default_orientation", "vertical")
 
     orchestrator = Orchestrator(
         run_date=args.run_date,

@@ -15,6 +15,37 @@ preview:
   crf: 30
   preset: "ultrafast"
 
+vertical_template:
+  enabled: true
+  template_path: "config/templates/vertical_frame_overlay.png"
+  source_path: "config/templates/vertical_news_frame.png"
+  box_2_image: "config/templates/nepali_broadcaster.png"
+  box_1:
+    x: 100
+    y: 411
+    w: 884
+    h: 485
+  box_2:
+    x: 351
+    y: 989
+    w: 380
+    h: 373
+  date_badge:
+    x: 836
+    y: 170
+    w: 163
+    h: 46
+  header_cap:
+    x: 836
+    y: 125
+    w: 163
+    h: 45
+  palette:
+    deep_red: "#850205"
+    crimson: "#AD0208"
+    white: "#FFFFFF"
+    dark_panel: "#111111"
+
 audio:
   codec: "aac"
   bitrate: "192k"
@@ -30,13 +61,20 @@ music:
   snap_tolerance_sec: 0.35
 
 palette:
-  navy_panel: "#0B1F3A"
-  navy_panel_rgba: [11, 31, 58, 235]
+  deep_red: "#850205"
+  crimson: "#AD0208"
   white_text: "#FFFFFF"
-  amber_accent: "#F5A623"
+  dark_panel: "#111111"
+  dark_panel_rgba: [17, 17, 17, 240]
+  deep_red_rgba: [133, 2, 5, 255]
+  crimson_rgba: [173, 2, 8, 255]
+  white_rgba: [255, 255, 255, 255]
+  navy_panel: "#111111"
+  navy_panel_rgba: [17, 17, 17, 240]
+  amber_accent: "#AD0208"
   dark_shadow: [0, 0, 0, 128]
-  test_tag_bg: [217, 83, 79, 235]
-  illustrative_tag_bg: [11, 31, 58, 220]
+  test_tag_bg: [173, 2, 8, 235]
+  illustrative_tag_bg: [17, 17, 17, 220]
 
 fonts:
   primary_candidates:
@@ -116,57 +154,62 @@ layout_rectangles:
 
 layout_rectangles_vertical:
   # Safe zone in 1080x1920 is x: 54..1026, y: 96..1824 (calibrated for TikTok & Reels safe UI)
-  caption_margin_v: 380
+  caption_margin_v: 320
   caption_band:
     x: 60
-    y: 1440
+    y: 1560
     w: 960
-    h: 120
+    h: 130
   lower_third:
-    x: 60
-    y: 1240
-    w: 960
-    h: 180
+    x: 100
+    y: 1400
+    w: 884
+    h: 130
   title_card:
-    x: 60
-    y: 560
-    w: 960
-    h: 520
+    x: 100
+    y: 411
+    w: 884
+    h: 485
   outro_card:
-    x: 60
-    y: 560
-    w: 960
-    h: 520
+    x: 100
+    y: 411
+    w: 884
+    h: 485
   test_run_tag:
-    x: 54
-    y: 120
+    x: 60
+    y: 110
     w: 180
     h: 44
   illustrative_tag:
-    x: 742
-    y: 120
+    x: 540
+    y: 110
     w: 284
     h: 44
   stat_callout:
-    x: 60
-    y: 480
-    w: 960
-    h: 600
+    x: 100
+    y: 411
+    w: 884
+    h: 485
   quote_card:
-    x: 60
-    y: 480
-    w: 960
-    h: 600
+    x: 100
+    y: 411
+    w: 884
+    h: 485
   headline_split:
-    x: 60
-    y: 380
-    w: 960
-    h: 800
+    x: 100
+    y: 411
+    w: 884
+    h: 485
   news_ticker:
     x: 60
-    y: 1380
+    y: 1370
     w: 960
-    h: 50
+    h: 44
+  date_badge:
+    x: 836
+    y: 125
+    w: 163
+    h: 91
 
 transitions:
   scene_boundary:

@@ -22,6 +22,14 @@ from src.utils.logging import setup_logger
 from src.utils.manifest import load_manifest, save_manifest
 from src.utils.office_events import emit_office_event
 from src.utils.publish_pack import format_chapter_time, generate_description_markdown
+from src.utils.vertical_template import (
+    BOX_1_RECT,
+    BOX_2_RECT,
+    get_vertical_template_path,
+    get_box_2_image_path,
+    compute_template_hash,
+    build_vertical_scene_stage,
+)
 
 logger = logging.getLogger("render")
 
@@ -107,7 +115,12 @@ def slice_ass_for_scene(master_ass_path: Path, scene_start: float, scene_end: fl
     return hashlib.sha256(out_content.encode("utf-8")).hexdigest()[:16]
 
 
-def compute_scene_cache_key(sc: dict[str, Any], style_hash: str, extra_hash: str = "") -> str:
+def compute_scene_cache_key(
+    sc: dict[str, Any],
+    style_hash: str,
+    extra_hash: str = "",
+    template_hash: str = "",
+) -> str:
     """Computes a deterministic hash for a scene's render plan inputs."""
     payload = {
         "id": sc["id"],
@@ -142,6 +155,7 @@ def compute_scene_cache_key(sc: dict[str, Any], style_hash: str, extra_hash: str
         "transition": sc.get("transition"),
         "style_hash": style_hash,
         "extra_hash": extra_hash,
+        "template_hash": template_hash,
         "zoom_mode": "linear_v2",
     }
     raw = json.dumps(payload, sort_keys=True).encode("utf-8")
@@ -243,82 +257,99 @@ class RenderAgent(BaseAgent):
         inputs: list[str] = []
         filter_parts: list[str] = []
 
-        # 1. Inputs and filters for shots
-        if not shots:
-            # Fallback black canvas if no shots
-            filter_parts.append(f"color=c=navy:s={tw}x{th}:d={sc_dur:.3f}:r={fps}[sc_bg];")
+        # Check if vertical broadcast frame template compositing should be applied
+        is_vertical = (th > tw)
+        vert_tpl_cfg = self.style_config.get("vertical_template", {})
+        use_vertical_template = is_vertical and bool(vert_tpl_cfg.get("enabled", True))
+
+        if use_vertical_template:
+            current_stream, next_in_idx = build_vertical_scene_stage(
+                sc=sc,
+                fps=fps,
+                target_res=target_res,
+                run_dir=self.run_dir,
+                style_config=self.style_config,
+                scale_factor=scale_factor,
+                inputs=inputs,
+                filter_parts=filter_parts,
+                start_in_idx=0,
+            )
         else:
-            for idx, shot in enumerate(shots):
-                shot_rel = shot.get("file")
-                shot_path = (self.run_dir / shot_rel) if shot_rel else None
-                has_file = shot_path is not None and shot_path.exists()
-                is_image = has_file and (
-                    shot.get("type") in ("image", "card")
-                    or str(shot_path).lower().endswith((".jpg", ".jpeg", ".png"))
-                )
-                if not has_file:
-                    # Generate solid color fallback for missing shot
-                    shot_path_str = f"color=c=navy:s={tw}x{th}:d={shot.get('duration', 5.0):.3f}:r={fps}"
-                    inputs.extend(["-f", "lavfi", "-i", shot_path_str])
-                else:
-                    if is_image:
-                        inputs.extend(["-loop", "1", "-i", str(shot_path)])
+            # 1. Inputs and filters for shots
+            if not shots:
+                # Fallback black canvas if no shots
+                filter_parts.append(f"color=c=navy:s={tw}x{th}:d={sc_dur:.3f}:r={fps}[sc_bg];")
+            else:
+                for idx, shot in enumerate(shots):
+                    shot_rel = shot.get("file")
+                    shot_path = (self.run_dir / shot_rel) if shot_rel else None
+                    has_file = shot_path is not None and shot_path.exists()
+                    is_image = has_file and (
+                        shot.get("type") in ("image", "card")
+                        or str(shot_path).lower().endswith((".jpg", ".jpeg", ".png"))
+                    )
+                    if not has_file:
+                        # Generate solid color fallback for missing shot
+                        shot_path_str = f"color=c=navy:s={tw}x{th}:d={shot.get('duration', 5.0):.3f}:r={fps}"
+                        inputs.extend(["-f", "lavfi", "-i", shot_path_str])
                     else:
-                        inputs.extend(["-stream_loop", "-1", "-i", str(shot_path)])
-
-                shot_dur = float(shot.get("duration", 5.0))
-                shot_frames = max(1, int(round(shot_dur * fps)))
-
-                if is_image:
-                    still_zoom_cfg = self.style_config.get("transitions", {}).get("still_zoom", {})
-                    slow_zoom_enabled = bool(still_zoom_cfg.get("slow_zoom", True))
-                    start_scale = float(still_zoom_cfg.get("start_scale", 1.00))
-                    end_scale = float(still_zoom_cfg.get("end_scale", 1.08))
-                    motion_name = shot.get("motion")
-
-                    # Supersampled canvas (1.25x, guaranteed even) to eliminate sub-pixel jitter
-                    stw = int(round(tw * 1.25 / 2.0)) * 2
-                    sth = int(round(th * 1.25 / 2.0)) * 2
-
-                    if slow_zoom_enabled and shot_frames > 1 and motion_name != "none":
-                        scale_delta = end_scale - start_scale
-                        denom = max(1, shot_frames - 1)
-                        if motion_name == "zoom_out":
-                            z_expr = f"{end_scale:.4f}-{scale_delta:.4f}*(on/{denom})"
+                        if is_image:
+                            inputs.extend(["-loop", "1", "-i", str(shot_path)])
                         else:
-                            z_expr = f"{start_scale:.4f}+{scale_delta:.4f}*(on/{denom})"
+                            inputs.extend(["-stream_loop", "-1", "-i", str(shot_path)])
+
+                    shot_dur = float(shot.get("duration", 5.0))
+                    shot_frames = max(1, int(round(shot_dur * fps)))
+
+                    if is_image:
+                        still_zoom_cfg = self.style_config.get("transitions", {}).get("still_zoom", {})
+                        slow_zoom_enabled = bool(still_zoom_cfg.get("slow_zoom", True))
+                        start_scale = float(still_zoom_cfg.get("start_scale", 1.00))
+                        end_scale = float(still_zoom_cfg.get("end_scale", 1.08))
+                        motion_name = shot.get("motion")
+
+                        # Supersampled canvas (1.25x, guaranteed even) to eliminate sub-pixel jitter
+                        stw = int(round(tw * 1.25 / 2.0)) * 2
+                        sth = int(round(th * 1.25 / 2.0)) * 2
+
+                        if slow_zoom_enabled and shot_frames > 1 and motion_name != "none":
+                            scale_delta = end_scale - start_scale
+                            denom = max(1, shot_frames - 1)
+                            if motion_name == "zoom_out":
+                                z_expr = f"{end_scale:.4f}-{scale_delta:.4f}*(on/{denom})"
+                            else:
+                                z_expr = f"{start_scale:.4f}+{scale_delta:.4f}*(on/{denom})"
+                        else:
+                            z_expr = f"{start_scale:.4f}"
+
+                        # Variety pan anchors
+                        if idx % 3 == 1:
+                            y_anchor = "ih/2.3-(ih/zoom/2)"
+                            x_anchor = "iw/2-(iw/zoom/2)"
+                        elif idx % 3 == 2:
+                            y_anchor = "ih/1.7-(ih/zoom/2)"
+                            x_anchor = "iw/2-(iw/zoom/2)"
+                        else:
+                            y_anchor = "ih/2-(ih/zoom/2)"
+                            x_anchor = "iw/2-(iw/zoom/2)"
+
+                        filter_parts.append(
+                            f"[{idx}:v]scale={stw}:{sth}:force_original_aspect_ratio=decrease,pad=max(iw\\,{stw}):max(ih\\,{sth}):(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                            f"zoompan=z='{z_expr}':x='{x_anchor}':y='{y_anchor}':d={shot_frames}:s={stw}x{sth}:fps={fps},"
+                            f"scale={tw}:{th}:flags=lanczos,"
+                            f"trim=duration={shot_dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[shot_{idx}];"
+                        )
                     else:
-                        z_expr = f"{start_scale:.4f}"
+                        filter_parts.append(
+                            f"[{idx}:v]scale={tw}:{th}:force_original_aspect_ratio=decrease,pad=max(iw\\,{tw}):max(ih\\,{th}):(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},"
+                            f"trim=duration={shot_dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[shot_{idx}];"
+                        )
 
-                    # Variety pan anchors
-                    if idx % 3 == 1:
-                        y_anchor = "ih/2.3-(ih/zoom/2)"
-                        x_anchor = "iw/2-(iw/zoom/2)"
-                    elif idx % 3 == 2:
-                        y_anchor = "ih/1.7-(ih/zoom/2)"
-                        x_anchor = "iw/2-(iw/zoom/2)"
-                    else:
-                        y_anchor = "ih/2-(ih/zoom/2)"
-                        x_anchor = "iw/2-(iw/zoom/2)"
+                concat_inputs = "".join(f"[shot_{i}]" for i in range(len(shots)))
+                filter_parts.append(f"{concat_inputs}concat=n={len(shots)}:v=1:a=0[sc_bg];")
 
-                    filter_parts.append(
-                        f"[{idx}:v]scale={stw}:{sth}:force_original_aspect_ratio=decrease,pad=max(iw\\,{stw}):max(ih\\,{sth}):(ow-iw)/2:(oh-ih)/2,setsar=1,"
-                        f"zoompan=z='{z_expr}':x='{x_anchor}':y='{y_anchor}':d={shot_frames}:s={stw}x{sth}:fps={fps},"
-                        f"scale={tw}:{th}:flags=lanczos,"
-                        f"trim=duration={shot_dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[shot_{idx}];"
-                    )
-                else:
-                    filter_parts.append(
-                        f"[{idx}:v]scale={tw}:{th}:force_original_aspect_ratio=decrease,pad=max(iw\\,{tw}):max(ih\\,{th}):(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},"
-                        f"trim=duration={shot_dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[shot_{idx}];"
-                    )
-
-            concat_inputs = "".join(f"[shot_{i}]" for i in range(len(shots)))
-            filter_parts.append(f"{concat_inputs}concat=n={len(shots)}:v=1:a=0[sc_bg];")
-
-        # 2. Overlay passes with optional preview scale factor support
-        current_stream = "[sc_bg]"
-        next_in_idx = len(shots) if shots else 0
+            current_stream = "[sc_bg]"
+            next_in_idx = len(shots) if shots else 0
         scale_x = float(scale_factor) if isinstance(scale_factor, (int, float)) else float(scale_factor[0])
         scale_y = float(scale_factor) if isinstance(scale_factor, (int, float)) else float(scale_factor[1])
         needs_scale = (abs(scale_x - 1.0) > 1e-3 or abs(scale_y - 1.0) > 1e-3)
@@ -562,6 +593,16 @@ class RenderAgent(BaseAgent):
             ass_rel_path = plan_data.get("captions_ass", "motion/captions.ass")
         master_ass_path = self.run_dir / ass_rel_path
 
+        # Check vertical template hash for deterministic scene segment caching
+        is_vertical = (int(res_cfg[1]) > int(res_cfg[0]))
+        vert_tpl_cfg = self.style_config.get("vertical_template", {})
+        use_vertical_template = is_vertical and bool(vert_tpl_cfg.get("enabled", True))
+        tpl_hash = ""
+        if use_vertical_template:
+            tpl_path = get_vertical_template_path(self.style_config)
+            b2_path = get_box_2_image_path(self.style_config)
+            tpl_hash = compute_template_hash(tpl_path, box_2_path=b2_path)
+
         # Step 1: Render or reuse cached scene segments
         scenes = plan_data.get("scenes", [])
         global_overlays = [ov for ov in plan_data.get("overlays", []) if ov.get("scene_id") is None]
@@ -577,7 +618,7 @@ class RenderAgent(BaseAgent):
             sc_end = float(sc.get("end", 0.0))
             sc_ass_path = cache_dir / f"scene_{sc_id}_{target_res[0]}x{target_res[1]}.ass"
             ass_hash = slice_ass_for_scene(master_ass_path, sc_start, sc_end, sc_ass_path)
-            sc_key = compute_scene_cache_key(sc, style_hash, extra_hash=ass_hash)
+            sc_key = compute_scene_cache_key(sc, style_hash, extra_hash=ass_hash, template_hash=tpl_hash)
             cached_segment = cache_dir / f"scene_{sc_id}_{sc_key}_{target_res[0]}x{target_res[1]}.mp4"
             scene_segment_paths[i - 1] = cached_segment
 

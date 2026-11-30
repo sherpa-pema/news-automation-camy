@@ -261,6 +261,7 @@ def test_render_agent_cache_invalidation_and_card_concat(tmp_path: Path) -> None
         "shots": [{"file": "media/shots/intro/shot_00.jpg", "duration": 2.0, "type": "image", "motion": "zoom_in", "sha256": "bbb"}],
     }
     assert compute_scene_cache_key(sc_base, "style1") != compute_scene_cache_key(sc_new_hash, "style1")
+    assert compute_scene_cache_key(sc_base, "style1", template_hash="hash_a") != compute_scene_cache_key(sc_base, "style1", template_hash="hash_b")
 
     # 2. Mixed .jpg + .png card concatenation and sync with media_manifest.json
     (tmp_path / "script").mkdir(parents=True)
@@ -794,6 +795,110 @@ def test_render_video_shot_shorter_than_duration(tmp_path: Path) -> None:
     v_stream = next(s for s in probe.get("streams", []) if s.get("codec_type") == "video")
     v_dur = float(v_stream.get("duration") or probe.get("format", {}).get("duration", 0.0))
     assert abs(v_dur - 2.0) <= 0.1
+
+
+def test_render_agent_vertical_broadcast_template_full(tmp_path: Path) -> None:
+    """Verify full 1080x1920 vertical broadcast frame compositing with template and overlays."""
+    (tmp_path / "script").mkdir(parents=True)
+    (tmp_path / "script" / "script.json").write_text(
+        json.dumps({
+            "origin": "fixture",
+            "run_kind": "test",
+            "date": "2026-11-30",
+            "scenes": [
+                {"id": "intro", "type": "intro", "headline": "Broadcast News"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "timeline").mkdir(parents=True)
+    (tmp_path / "timeline" / "timeline.json").write_text(
+        json.dumps({
+            "duration_sec": 2.0,
+            "scenes": [
+                {"id": "intro", "type": "intro", "start": 0.0, "end": 2.0},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "audio").mkdir(parents=True)
+    create_silence_wav(tmp_path / "audio" / "narration.wav", duration_sec=2.0, sample_rate=48000)
+
+    shots_dir = tmp_path / "media" / "shots"
+    shots_dir.mkdir(parents=True)
+    Image.new("RGB", (1080, 1920), color=(30, 40, 70)).save(str(shots_dir / "shot_00.jpg"))
+
+    media_data = {
+        "orientation": "vertical",
+        "aspect_ratio": "9:16",
+        "resolution": [1080, 1920],
+        "fps": 30,
+        "shots": [
+            {"scene_id": "intro", "shot_index": 0, "start": 0.0, "end": 2.0, "type": "image", "file": "media/shots/shot_00.jpg", "sha256": "h_vert"},
+        ],
+    }
+    (tmp_path / "media" / "media_manifest.json").write_text(json.dumps(media_data), encoding="utf-8")
+
+    motion_dir = tmp_path / "motion"
+    motion_dir.mkdir(parents=True)
+    ov_png = motion_dir / "lower_third.png"
+    Image.new("RGBA", (884, 130), (133, 2, 5, 240)).save(str(ov_png))
+
+    plan_vertical = {
+        "resolution": "1080x1920",
+        "fps": 30,
+        "audio_file": "audio/narration.wav",
+        "duration_sec": 2.0,
+        "captions_ass": "motion/captions.ass",
+        "vertical_template": {
+            "template_frame": "config/templates/vertical_frame_overlay.png",
+            "box_1": {"x": 100, "y": 411, "w": 884, "h": 485},
+            "box_2": {"x": 351, "y": 989, "w": 380, "h": 373},
+        },
+        "scenes": [
+            {
+                "id": "intro",
+                "start": 0.0,
+                "end": 2.0,
+                "duration": 2.0,
+                "shots": [
+                    {"shot_index": 0, "file": "media/shots/shot_00.jpg", "start": 0.0, "end": 2.0, "duration": 2.0, "type": "image", "motion": "zoom_in"}
+                ],
+                "overlays": [
+                    {
+                        "id": "lt_0",
+                        "type": "lower_third",
+                        "png": "motion/lower_third.png",
+                        "start": 0.0,
+                        "end": 2.0,
+                        "x": 98,
+                        "y": 1400,
+                        "w": 884,
+                        "h": 130,
+                    }
+                ],
+            },
+        ],
+        "overlays": [],
+    }
+    (motion_dir / "render_plan.json").write_text(json.dumps(plan_vertical), encoding="utf-8")
+    (motion_dir / "captions.ass").write_text(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n[V4+ Styles]\nFormat: Name\nStyle: Default\n[Events]\nFormat: Layer, Start, End, Style, Text\n",
+        encoding="utf-8",
+    )
+
+    agent = RenderAgent(run_dir=tmp_path)
+    outputs = agent.run(preview=False)
+
+    final_mp4 = tmp_path / "render" / "final.mp4"
+    assert final_mp4.exists(), f"Render output missing: {outputs}"
+    probe = probe_file(final_mp4)
+    v_stream = next(s for s in probe.get("streams", []) if s.get("codec_type") == "video")
+    assert v_stream.get("width") == 1080
+    assert v_stream.get("height") == 1920
+    v_dur = float(v_stream.get("duration") or probe.get("format", {}).get("duration", 0.0))
+    assert abs(v_dur - 2.0) <= 0.1
+
 
 
 

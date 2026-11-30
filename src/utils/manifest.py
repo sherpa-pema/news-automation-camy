@@ -418,7 +418,22 @@ def save_manifest(manifest: dict[str, Any], manifest_path: Path | str) -> None:
     temp_path = path.with_suffix(f".tmp.{os.getpid()}.{time.time_ns()}")
     with open(temp_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    os.replace(temp_path, path)
+
+    for attempt in range(5):
+        try:
+            os.replace(temp_path, path)
+            break
+        except (PermissionError, OSError):
+            if attempt == 4:
+                try:
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(manifest, f, indent=2)
+                    if temp_path.exists():
+                        temp_path.unlink(missing_ok=True)
+                    break
+                except Exception:
+                    raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def update_stage_status(

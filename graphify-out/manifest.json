@@ -12,21 +12,21 @@
     "semantic_hash": ""
   },
   "config/editor_whitelist.yaml": {
-    "mtime": 1796028258.0539887,
-    "seen": 1796029965.9986634,
+    "mtime": 1796053552.3015459,
+    "seen": 1796053791.880628,
     "ast_hash": "c8474744a9d751ca461e8e378faf3117",
     "semantic_hash": ""
   },
   "config/media.yaml": {
-    "mtime": 1795233105.0986655,
-    "seen": 1795249017.6477568,
-    "ast_hash": "2cd87ccaae76507423dd3287a93e69a8",
-    "semantic_hash": "2cd87ccaae76507423dd3287a93e69a8"
+    "mtime": 1796056429.157053,
+    "seen": 1796057040.91258,
+    "ast_hash": "a6c608a942a7d1561e1fc64747085118",
+    "semantic_hash": ""
   },
   "config/pipeline.yaml": {
-    "mtime": 1796012682.0333633,
-    "seen": 1796013831.321757,
-    "ast_hash": "6e0ebdd41703bf602a29ccc0a8205a7d",
+    "mtime": 1796056423.660077,
+    "seen": 1796057040.9125829,
+    "ast_hash": "9ae4aa322449cbe75938ee6d7a2acf28",
     "semantic_hash": ""
   },
   "config/pronunciations.yaml": {
@@ -42,10 +42,10 @@
     "semantic_hash": "25bb2b72e68a733e66c1730c78d66d77"
   },
   "config/style.yaml": {
-    "mtime": 1795240106.1941257,
-    "seen": 1795249017.6477642,
-    "ast_hash": "1fbe2a90779f1b9667d5f17041f06b61",
-    "semantic_hash": "1fbe2a90779f1b9667d5f17041f06b61"
+    "mtime": 1796056264.3871677,
+    "seen": 1796057040.9125893,
+    "ast_hash": "8d4a12b513c71d9d1d9da4be02089afc",
+    "semantic_hash": ""
   },
   "config/voice/candidates/candidates_metadata.json": {
     "mtime": 1794768141.0958848,
@@ -78,8 +78,8 @@
     "semantic_hash": "4022256878a44ffa31fb1c59170d9993"
   },
   "contracts/media_manifest.schema.json": {
-    "mtime": 1796028258.9756956,
-    "seen": 1796029965.998689,
+    "mtime": 1796053553.236314,
+    "seen": 1796053791.8806539,
     "ast_hash": "19e65eb254c42034ca9fe84f405bcd4c",
     "semantic_hash": "19e65eb254c42034ca9fe84f405bcd4c"
   },
@@ -90,10 +90,10 @@
     "semantic_hash": "665c27404aaca3834c389a89717c3e9c"
   },
   "contracts/render_plan.schema.json": {
-    "mtime": 1796028260.20152,
-    "seen": 1796029965.9986932,
-    "ast_hash": "c5480fa9a49331fb40de2d7d575104dd",
-    "semantic_hash": "c5480fa9a49331fb40de2d7d575104dd"
+    "mtime": 1796053554.6531386,
+    "seen": 1796053791.8806577,
+    "ast_hash": "61b05333c85e98ebfb5d5aa196c2e102",
+    "semantic_hash": ""
   },
   "contracts/script.schema.json": {
     "mtime": 1795202861.07577,
@@ -108,10 +108,10 @@
     "semantic_hash": "c234088ce11e6e91e4cfa72d9da9db62"
   },
   "run_daily.py": {
-    "mtime": 1795242237.6150143,
-    "seen": 1795249017.6477816,
-    "ast_hash": "1fb6398aa46580b528934de4e3226736",
-    "semantic_hash": "1fb6398aa46580b528934de4e3226736"
+    "mtime": 1796056439.9901426,
+    "seen": 1796057040.9126112,
+    "ast_hash": "1f39421faa525c20c0668640386cedaf",
+    "semantic_hash": ""
   },
   "scripts/check_all.ps1": {
     "mtime": 1795242902.9502273,
@@ -180,9 +180,9 @@
     "semantic_hash": ""
   },
   "src/agents/motion.py": {
-    "mtime": 1796009612.4322412,
-    "seen": 1796012353.9724123,
-    "ast_hash": "f5a79e469010f1afaf7be60dc8357744",
+    "mtime": 1796056585.892377,
+    "seen": 1796057040.912641,
+    "ast_hash": "21907c39d1db71324f5e066a28635879",
     "semantic_hash": ""
   },
   "src/agents/qa.py": {
@@ -192,9 +192,9 @@
     "semantic_hash": ""
   },
   "src/agents/render.py": {
-    "mtime": 1796012670.5029197,
-    "seen": 1796013831.321818,
-    "ast_hash": "af50609d9742e1de82c28da55aa737db",
+    "mtime": 1796056338.0303643,
+    "seen": 1796057040.9126463,
+    "ast_hash": "1d839a8fcca0c1c57b0dd3e4f86ea592",
     "semantic_hash": ""
   },
   "src/agents/scraper.py": {
@@ -216,9 +216,9 @@
     "semantic_hash": ""
   },
   "src/orchestrator.py": {
-    "mtime": 1796013261.1637218,
-    "seen": 1796013831.321827,
-    "ast_hash": "775d921290008b467d22d69cacb7d20f",
+    "mtime": 1796056653.194581,
+    "seen": 1796057040.9126554,
+    "ast_hash": "f9497b724a4af0e289c83ea93bcad66d",
     "semantic_hash": ""
   },
   "src/utils/__init__.py": {
@@ -240,9 +240,9 @@
     "semantic_hash": "33a75161052f09033d254ef9e7a1e9c7"
   },
   "src/utils/daily_ops.py": {
-    "mtime": 1795975733.3030303,
-    "seen": 1795976000.4128256,
-    "ast_hash": "6574daa3598013eb61da3b7ddb565895",
+    "mtime": 1796056829.034215,
+    "seen": 1796057040.9126697,
+    "ast_hash": "8cd8dd4274e6fd63a36168f2bd4cfc9c",
     "semantic_hash": ""
   },
   "src/utils/editor_brief.py": {
@@ -288,9 +288,9 @@
     "semantic_hash": "3b4fbf2acad73657e1e8669f6c66419f"
   },
   "src/utils/manifest.py": {
-    "mtime": 1795514760.2614307,
-    "seen": 1795515623.9790428,
-    "ast_hash": "5b9f4f344905d6de98b677e5496bab2e",
+    "mtime": 1796056777.7953093,
+    "seen": 1796057040.9126842,
+    "ast_hash": "c69c191da2316ae5ec94dbd2c2fbf33b",
     "semantic_hash": ""
   },
   "src/utils/media_cache.py": {
@@ -396,10 +396,10 @@
     "semantic_hash": "29677fc919ca2e1adb416a2e0dd9ebab"
   },
   "src/utils/motion_graphics.py": {
-    "mtime": 1795239303.3720312,
-    "seen": 1795249017.6478858,
-    "ast_hash": "4e4d4ea38726aa06075d276ec9d0d541",
-    "semantic_hash": "4e4d4ea38726aa06075d276ec9d0d541"
+    "mtime": 1796052581.862737,
+    "seen": 1796053791.8807738,
+    "ast_hash": "677849036351a5c526c0280d23c599e1",
+    "semantic_hash": ""
   },
   "src/utils/motion_timing.py": {
     "mtime": 1794794818.1844337,
@@ -426,10 +426,10 @@
     "semantic_hash": "70f13a4517c865b8ee9eb8e5ed52e5ff"
   },
   "src/utils/overlay_plan.py": {
-    "mtime": 1795232772.802641,
-    "seen": 1795249017.6478937,
-    "ast_hash": "4ae0eb380303b06ee6bab6f227c08fda",
-    "semantic_hash": "4ae0eb380303b06ee6bab6f227c08fda"
+    "mtime": 1796052718.7551894,
+    "seen": 1796053791.880783,
+    "ast_hash": "7b7db4a9096aa78817485b495f240e2f",
+    "semantic_hash": ""
   },
   "src/utils/scene_classifier.py": {
     "mtime": 1795212245.972466,
@@ -642,10 +642,10 @@
     "semantic_hash": "c4352ee52edd60012d2800fdc2af399d"
   },
   "tests/test_render.py": {
-    "mtime": 1795236284.6795323,
-    "seen": 1795249017.6479707,
-    "ast_hash": "74009c6c1db1b7608b3d6f94a94bfb4b",
-    "semantic_hash": "74009c6c1db1b7608b3d6f94a94bfb4b"
+    "mtime": 1796053443.5127926,
+    "seen": 1796053791.8814263,
+    "ast_hash": "55bea7e57854e15a4af9d61ea0af03d0",
+    "semantic_hash": ""
   },
   "tests/test_render_motion_variety.py": {
     "mtime": 1794792796.2494874,
@@ -768,9 +768,9 @@
     "semantic_hash": ""
   },
   "web_office/server.py": {
-    "mtime": 1795975432.1844678,
-    "seen": 1795976000.4130263,
-    "ast_hash": "debe1ccb39d0e21da06a2f7bed6af25d",
+    "mtime": 1796056529.961027,
+    "seen": 1796057040.9128613,
+    "ast_hash": "4c99052a970bd1accd93b1d411b339ef",
     "semantic_hash": ""
   },
   "web_office/static/js/canvas_engine.js": {
@@ -1044,9 +1044,9 @@
     "semantic_hash": ""
   },
   "LESSONS.md": {
-    "mtime": 1796029952.6150508,
-    "seen": 1796029965.9990048,
-    "ast_hash": "753ba63821c88d1f7659506d5ff42d2a",
+    "mtime": 1796057026.1545181,
+    "seen": 1796057040.9128802,
+    "ast_hash": "6ec2dc47041ba48c98565b16553035fd",
     "semantic_hash": ""
   },
   "src/utils/approval_gate.py": {
@@ -1173,6 +1173,30 @@
     "mtime": 1796013486.792698,
     "seen": 1796013831.3219733,
     "ast_hash": "5d0921e32e99e661e2218526afeaed23",
+    "semantic_hash": ""
+  },
+  "src/utils/vertical_template.py": {
+    "mtime": 1796056308.9725926,
+    "seen": 1796057040.9127579,
+    "ast_hash": "4089977b1b1253e1add90574873edb5e",
+    "semantic_hash": ""
+  },
+  "config/templates/vertical_frame_overlay.png": {
+    "mtime": 1796052308.341443,
+    "seen": 1796053791.8815405,
+    "ast_hash": "f68778783905d91a502292762cf402ff",
+    "semantic_hash": ""
+  },
+  "config/templates/vertical_news_frame.png": {
+    "mtime": 1796051488.0496929,
+    "seen": 1796053791.8815424,
+    "ast_hash": "f3a226c2245ee933b6f2d0f982a4be5e",
+    "semantic_hash": ""
+  },
+  "config/templates/nepali_broadcaster.png": {
+    "mtime": 1796055527.501203,
+    "seen": 1796057040.9129367,
+    "ast_hash": "42facc5554342cf3547d77e1d3715adf",
     "semantic_hash": ""
   }
 }

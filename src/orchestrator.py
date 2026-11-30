@@ -140,6 +140,10 @@ class Orchestrator:
             except Exception:
                 pass
 
+        if not self.orientation:
+            exec_cfg = self.pipeline_config.get("execution", {})
+            self.orientation = exec_cfg.get("default_orientation", "vertical")
+
         if self.orientation:
             for stg in self.pipeline_config.get("stages", []):
                 if stg.get("id") == "media":
@@ -1026,7 +1030,8 @@ class Orchestrator:
             return {"ok": False, "refused": True, "reason": gate_reason}
 
         downstream_stages = ("voice", "timeline", "media", "motion", "render", "qa")
-        if not force and all(
+        orientation_changed = bool(self.orientation and manifest.get("orientation") != self.orientation)
+        if not force and not orientation_changed and all(
             manifest.get("stages", {}).get(s, {}).get("status") == "done"
             for s in downstream_stages
         ):
@@ -1047,6 +1052,7 @@ class Orchestrator:
                 "description_md": str(self.run_dir / "render" / "description.md"),
             }
 
+        force_downstream = force or orientation_changed
         prev_media_auto = self.media_auto
         self.media_auto = True
         try:
@@ -1055,7 +1061,9 @@ class Orchestrator:
                 self._save_manifest_locked(manifest)
 
                 for st_id in ("voice", "timeline", "media", "motion", "render"):
-                    if not self.execute_stage(st_id, manifest, force=force):
+                    # Voice and timeline audio are orientation-independent
+                    st_force = force_downstream if st_id in ("media", "motion", "render") else force
+                    if not self.execute_stage(st_id, manifest, force=st_force):
                         self._mark_run_failed(manifest, f"Finish stage '{st_id}' failed")
                         status_path = write_status_md(self.run_dir, manifest, active_process=False)
                         err_msg = manifest["stages"][st_id].get("error_message") or f"Stage '{st_id}' failed"
@@ -1069,7 +1077,7 @@ class Orchestrator:
                             "status_path": str(status_path),
                         }
 
-                ok_finish, failed_finish_st, err_finish = self._execute_fanout_finish(manifest, force=force)
+                ok_finish, failed_finish_st, err_finish = self._execute_fanout_finish(manifest, force=force_downstream)
                 if not ok_finish:
                     self._mark_run_failed(manifest, f"Finish stage '{failed_finish_st}' failed: {err_finish}")
                     status_path = write_status_md(self.run_dir, manifest, active_process=False)

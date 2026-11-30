@@ -2,9 +2,9 @@
 version: "1.0"
 
 settings:
-  orientation: "landscape" # "landscape" (1920x1080) or "vertical" (1080x1920)
+  orientation: "vertical" # "landscape" (1920x1080) or "vertical" (1080x1920)
   fps: 30
-  resolution: [1920, 1080]
+  resolution: [1080, 1920]
   target_shot_sec: 7
   target_shot_duration: 7.0
   min_shot_duration: 4.0

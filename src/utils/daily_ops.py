@@ -827,20 +827,27 @@ def _copy_latest_deliverables_to_dir(src_dir: Path, dst_dir: Path) -> list[str]:
             continue
         target = dst_dir / item.name
         if item.is_dir():
-            tmp_target = dst_dir / f"{item.name}.tmp"
-            if tmp_target.exists():
-                shutil.rmtree(tmp_target, ignore_errors=True)
-            shutil.copytree(item, tmp_target, dirs_exist_ok=True)
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-            os.replace(tmp_target, target)
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(item, target, dirs_exist_ok=True)
             mirrored.append(f"{item.name}/")
         elif item.is_file():
             tmp_target = dst_dir / f"{item.name}.tmp"
             if tmp_target.exists():
                 tmp_target.unlink(missing_ok=True)
             shutil.copy2(item, tmp_target)
-            os.replace(tmp_target, target)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_target, target)
+                    break
+                except (PermissionError, OSError):
+                    if attempt == 4:
+                        try:
+                            shutil.copy2(tmp_target, target)
+                            tmp_target.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                        break
+                    time.sleep(0.05 * (attempt + 1))
             mirrored.append(item.name)
     return mirrored
 

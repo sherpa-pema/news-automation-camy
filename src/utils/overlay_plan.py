@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from src.utils.motion_graphics import (
+    draw_date_badge,
     draw_headline_split,
     draw_illustrative_tag,
     draw_lower_third,
@@ -456,6 +457,8 @@ def build_all_overlays(
     run_kind: str = "production",
     date_display_str: str = "",
     total_duration: float = 0.0,
+    raw_date_str: str = "",
+    category_label: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """Builds overlays across all scenes and global overlays (watermark).
 
@@ -496,6 +499,37 @@ def build_all_overlays(
             "y": test_rect["y"],
             "w": test_rect["w"],
             "h": test_rect["h"],
+            "animation": None,
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+        })
+
+    # Global dynamic date badge for vertical broadcast frame template
+    vert_tpl_cfg = style_config.get("vertical_template", {})
+    if is_vertical and vert_tpl_cfg.get("enabled", True):
+        date_rect = rects.get("date_badge", {"x": 836, "y": 125, "w": 163, "h": 91})
+        date_png = overlays_dir / "date_badge.png"
+        date_png.parent.mkdir(parents=True, exist_ok=True)
+        draw_date_badge(
+            date_str=raw_date_str or date_display_str,
+            output_path=date_png,
+            category_label=category_label,
+            channel_name=channel_name,
+            width=date_rect["w"],
+            height=date_rect["h"],
+            font_candidates=font_candidates,
+        )
+        all_overlays.append({
+            "id": "global_date_badge",
+            "scene_id": None,
+            "type": "date_badge",
+            "png": f"motion/overlays/{date_png.name}",
+            "start": 0.0,
+            "end": total_duration,
+            "x": date_rect["x"],
+            "y": date_rect["y"],
+            "w": date_rect["w"],
+            "h": date_rect["h"],
             "animation": None,
             "fade_in": 0.0,
             "fade_out": 0.0,
@@ -589,7 +623,7 @@ def validate_layout(plan_data: dict[str, Any], style_config: dict[str, Any]) -> 
                 )
 
     # 3. Intra-scene spatial overlap detection (AABB)
-    skip_types = {"test_tag", "test_run_tag", "illustrative_tag"}
+    skip_types = {"test_tag", "test_run_tag", "illustrative_tag", "date_badge"}
     for sc in plan_data.get("scenes", []):
         sc_overlays = sc.get("overlays", [])
         for i, ov_a in enumerate(sc_overlays):

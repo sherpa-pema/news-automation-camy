@@ -37,6 +37,12 @@ from src.utils.overlay_plan import (
     build_all_overlays,
     format_date_display,
 )
+from src.utils.vertical_template import (
+    BOX_1_RECT,
+    BOX_2_RECT,
+    DATE_BADGE_RECT,
+    get_vertical_template_path,
+)
 
 logger = logging.getLogger("motion")
 
@@ -158,9 +164,34 @@ class MotionAgent(BaseAgent):
         motion_dir = self.run_dir / "motion"
         motion_dir.mkdir(parents=True, exist_ok=True)
 
-        res = media_data.get("resolution", [1920, 1080])
-        if isinstance(res, dict):
-            res = [res.get("width", 1920), res.get("height", 1080)]
+        orient = self.config.get("orientation")
+        if not orient and manifest:
+            orient = manifest.get("orientation")
+        if not orient:
+            m_path = self.run_dir / "manifest.json"
+            if m_path.exists():
+                try:
+                    orient = load_manifest(m_path).get("orientation")
+                except Exception:
+                    pass
+        if not orient:
+            p_cfg = Path("config/pipeline.yaml")
+            if p_cfg.exists():
+                try:
+                    with open(p_cfg, "r", encoding="utf-8") as pf:
+                        p_data = yaml.safe_load(pf) or {}
+                        orient = p_data.get("execution", {}).get("default_orientation")
+                except Exception:
+                    pass
+
+        if orient == "vertical":
+            res = [1080, 1920]
+        elif orient == "landscape":
+            res = [1920, 1080]
+        else:
+            res = media_data.get("resolution", [1920, 1080])
+            if isinstance(res, dict):
+                res = [res.get("width", 1920), res.get("height", 1080)]
         res_str = f"{res[0]}x{res[1]}"
         fps = int(media_data.get("fps", 30))
         channel_name = self.channel_config.get("channel_name", "Nepal Daily Briefing")
@@ -216,12 +247,17 @@ class MotionAgent(BaseAgent):
             has_video = any(s.get("type") == "video" for s in sc_shots)
             classifications[sc_id] = classify_scene(sc_script, has_video=has_video)
 
-        # 6. Build Overlays across all scenes and global overlays (watermark)
+        # 6. Build Overlays across all scenes and global overlays (watermark, date badge)
         total_duration_sec = float(timeline_data.get("duration_sec", 0.0))
         date_str = script_data.get("date", datetime.now().strftime("%Y-%m-%d"))
         date_display = format_date_display(date_str)
         overlays_dir = motion_dir / "overlays"
         overlays_dir.mkdir(parents=True, exist_ok=True)
+        category_label = (
+            script_data.get("category")
+            or script_data.get("category_hint")
+            or script_data.get("intro_category")
+        )
 
         all_overlays, scene_overlays_map = build_all_overlays(
             timeline_scenes=timeline_data.get("scenes", []),
@@ -235,6 +271,8 @@ class MotionAgent(BaseAgent):
             run_kind=run_kind,
             date_display_str=date_display,
             total_duration=total_duration_sec,
+            raw_date_str=date_str,
+            category_label=category_label,
         )
 
         # 7. Assemble Scene Records for render_plan.json
@@ -366,6 +404,18 @@ class MotionAgent(BaseAgent):
             }),
             "scenes": planned_scenes,
         }
+
+        is_vertical = (res[1] > res[0])
+        vert_tpl_cfg = self.style_config.get("vertical_template", {})
+        if is_vertical and vert_tpl_cfg.get("enabled", True):
+            tpl_path = get_vertical_template_path(self.style_config)
+            render_plan["vertical_template"] = {
+                "enabled": True,
+                "template_path": str(tpl_path).replace("\\", "/"),
+                "box_1": BOX_1_RECT,
+                "box_2": BOX_2_RECT,
+                "date_badge": DATE_BADGE_RECT,
+            }
 
         # 9. Pre-render Layout Validation
         layout_errors = validate_layout(render_plan, self.style_config)
