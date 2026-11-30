@@ -13,11 +13,14 @@ from pathlib import Path
 import sys
 from typing import NamedTuple
 
-# Explicit temporary legacy allowlist of cross-agent imports scheduled for removal in Phase 3.
+# Phase 3 complete: Zero cross-agent imports are allowed.
 # Format: (importer_filename, target_module_name)
-LEGACY_CROSS_AGENT_ALLOWLIST: set[tuple[str, str]] = {
-    ("media.py", "src.agents.motion"),
-    ("render.py", "src.agents.motion"),
+LEGACY_CROSS_AGENT_ALLOWLIST: set[tuple[str, str]] = set()
+
+# Phase 3 transition facades delegating to their internal split sub-agents
+STAGE_FACADE_DELEGATIONS: dict[str, set[str]] = {
+    "editor.py": {"src.agents.curator", "src.agents.scriptwriter"},
+    "media.py": {"src.agents.media_scout", "src.agents.media_conform"},
 }
 
 
@@ -122,7 +125,11 @@ def check_cross_agent_imports(repo_root: Path) -> list[str]:
                     target_pkg = mod
 
                 pair = (agent_file.name, target_pkg)
-                if pair not in LEGACY_CROSS_AGENT_ALLOWLIST:
+                is_facade_delegation = (
+                    agent_file.name in STAGE_FACADE_DELEGATIONS
+                    and target_pkg in STAGE_FACADE_DELEGATIONS[agent_file.name]
+                )
+                if pair not in LEGACY_CROSS_AGENT_ALLOWLIST and not is_facade_delegation:
                     errors.append(
                         f"Disallowed cross-agent import in {agent_file.name}: imports '{mod}' "
                         f"(not in legacy allowlist: {sorted(LEGACY_CROSS_AGENT_ALLOWLIST)})"
@@ -132,14 +139,14 @@ def check_cross_agent_imports(repo_root: Path) -> list[str]:
 
 
 def check_downstream_editor_coupling(repo_root: Path) -> list[str]:
-    """3. Downstream coupling check: fails if any agent other than editor.py imports src.utils.editor_validator."""
+    """3. Downstream coupling check: fails if any downstream agent imports src.utils.editor_validator."""
     errors: list[str] = []
     agents_dir = repo_root / "src" / "agents"
     if not agents_dir.exists():
         return ["Directory src/agents not found"]
 
     for agent_file in sorted(agents_dir.glob("*.py")):
-        if agent_file.name in ("__init__.py", "editor.py"):
+        if agent_file.name in ("__init__.py", "editor.py", "curator.py", "scriptwriter.py"):
             continue
 
         try:

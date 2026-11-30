@@ -13,7 +13,7 @@ def estimate_timeline_scenes_from_script(
     Estimates scene and sentence start/end timestamps based on narration word counts
     or estimated_duration_sec, enabling provisional shot planning for visual candidate discovery.
     """
-    from src.agents.voice import split_into_sentences
+    from src.utils.voice_pipeline import split_into_sentences
 
     estimated_scenes: list[dict[str, Any]] = []
     current_time = 0.0
